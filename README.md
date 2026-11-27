@@ -260,17 +260,18 @@ AGENTS.md 每个会话都注入，写坏了代价最高，所以同步不再「�
 
 ## 配置
 
-见 `cordis.patch.yml`：
+**完整键与默认值见 `cordis.patch.yml`**（每个键都有注释；默认值就是「不写」时的行为）。最常用的几个：
 
-```yaml
-- insert:
-    - id: memo-sync
-      name: 'dsh-memo-sync'
-      config:
-        memoPath: '<工作区>\备忘录.md'   # 自动生成的目录页
-        memoDir: '<工作区>\备忘录'        # 明细目录，省略时由 memoPath 推导
-        maxBytes: 8192                    # 只限制注入的目录页
-```
+| 键 | 默认 | 作用 |
+| --- | --- | --- |
+| `memoPath` / `memoDir` | `~/.dsh/memory/` | 目录页 / 明细目录；`memoDir` 省略时由 `memoPath` 推导 |
+| `maxBytes` | `8192` | 只限制注入的目录页（字节） |
+| `autoDigest` | `false` | 自动归纳（唯一会调模型的开关） |
+| `autoDigestMode` | `archive` | `archive`=会话归档时；`idle`=闲置兜底 |
+| `digestProvider` / `digestModel` | 空 | 摘要单独用哪个模型（两个都填才生效，v2.73） |
+| `privacyMode` | `arg` | `host` 才按会话强制私密（接 QQ 群前必看） |
+| `presenceTopics` | `true` | 在场表是否写「在干什么」 |
+| `backup` | `false` | 归档后原样冷备份会话日志 |
 
 `memoDir` 不存在时退回旧行为（整份 `memoPath` 直接注入），兼容老用法。
 
