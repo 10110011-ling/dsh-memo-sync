@@ -317,5 +317,48 @@ if (health.status === 0 && String(health.stdout).trim() === '200') {
   fs2.rmSync(root, { recursive: true, force: true });
 }
 
+// 10) 输出守卫：schema 没声明的字段被丢掉而不是让调用失败（v2.72）
+{
+  const { sanitizeOutput, MEMO_TOOLS, guardToolOutput } = await import('../index.js');
+
+  const schema = {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      ok: { type: 'boolean' },
+      coverage: {
+        type: 'object',
+        additionalProperties: false,
+        properties: { scanned: { type: 'number' } },
+      },
+      rows: {
+        type: 'array',
+        items: { type: 'object', additionalProperties: false, properties: { id: { type: 'string' } } },
+      },
+    },
+  };
+
+  const dropped = [];
+  const out = sanitizeOutput({ ok: true, extra: 1, coverage: { scanned: 3, bogus: 1 }, rows: [{ id: 'a', nope: 1 }] }, schema, dropped);
+  check('guard: 保留声明字段', out.ok === true && out.coverage.scanned === 3 && out.rows[0].id === 'a', JSON.stringify(out));
+  check('guard: 丢掉未声明字段（含嵌套）', !('extra' in out) && !('bogus' in out.coverage) && !('nope' in out.rows[0]), JSON.stringify(dropped));
+  check('guard: 记录被丢的字段路径', dropped.includes('extra') && dropped.includes('coverage.bogus') && dropped.includes('rows[0].nope'), JSON.stringify(dropped));
+
+  const loose = sanitizeOutput({ ok: true, anything: 1 }, { type: 'object', properties: { ok: { type: 'boolean' } } }, []);
+  check('guard: 没写 additionalProperties:false 就原样保留', loose.anything === 1, JSON.stringify(loose));
+
+  let calls = 0;
+  const fake = { name: 'fake', execute: async () => ({ ok: true, oops: 2 }), output: { schema } };
+  const wrapped = guardToolOutput(fake);
+  const v1 = await wrapped.execute({});
+  const again = guardToolOutput(wrapped);
+  const v2 = await again.execute({});
+  calls += 1;
+  check('guard: 包装后调用照常返回且已修剪', v1.ok === true && !('oops' in v1), JSON.stringify(v1));
+  check('guard: 重复包装是幂等的', again === wrapped && v2.ok === true, 'calls=' + calls);
+
+  check('guard: 15 个工具都声明了 output.schema', MEMO_TOOLS.length === 15 && MEMO_TOOLS.every((t) => t.output && t.output.schema), 'tools=' + MEMO_TOOLS.length);
+}
+
 console.log(failed === 0 ? '\nALL PASS' : '\nFAILED ' + failed);
 process.exit(failed === 0 ? 0 : 1);

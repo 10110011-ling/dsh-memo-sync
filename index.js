@@ -61,7 +61,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.71.0+seg-text-cache';
+const BUILD = '2.72.0+schema-guard';
 
 export const inject = ['tools'];
 
@@ -1388,6 +1388,62 @@ function readArchiveEntry(query, audience = 'owner', cursor) {
     file,
     bytes: Buffer.byteLength(body, 'utf8'),
     ...page,
+  };
+}
+
+
+// ---------------------------------------------------------------- 输出 schema 守卫（v2.72）
+/**
+ * 教训（v2.70.1）：给返回值加了字段、忘了加进 tool.output.schema，
+ * 因为 schema 是 additionalProperties:false，宿主直接把整次调用判成 invalid output ——
+ * 用户看到的是「memo_recall 坏了」。这里改成**宽松降级**：未声明的字段丢掉并记一行日志，
+ * 调用照常返回。它不能替自检，但能让这类错变成一条日志而不是一次故障。
+ */
+const schemaDropLogged = new Set();
+
+export function sanitizeOutput(value, schema, dropped = [], where = '') {
+  if (!schema || typeof schema !== 'object') return value;
+  if (Array.isArray(value)) {
+    return value.map((v, i) => sanitizeOutput(v, schema.items, dropped, where + '[' + i + ']'));
+  }
+  if (value && typeof value === 'object') {
+    const props = schema.properties || {};
+    const allowExtra = schema.additionalProperties !== false;
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      const key = where ? where + '.' + k : k;
+      if (props[k]) out[k] = sanitizeOutput(v, props[k], dropped, key);
+      else if (allowExtra) out[k] = v;
+      else dropped.push(key);
+    }
+    return out;
+  }
+  return value;
+}
+
+export function guardToolOutput(tool) {
+  if (!tool || tool.__memoGuarded || typeof tool.execute !== 'function') return tool;
+  const original = tool.execute;
+  const schema = tool.output?.schema;
+  const name = tool.name || '?';
+  return {
+    ...tool,
+    __memoGuarded: true,
+    async execute(...args) {
+      const value = await original.apply(this, args);
+      const dropped = [];
+      const cleaned = sanitizeOutput(value, schema, dropped);
+      if (dropped.length) {
+        const key = name + ':' + dropped.slice(0, 3).join(',');
+        if (!schemaDropLogged.has(key)) {
+          schemaDropLogged.add(key);
+          try {
+            note('schema-drop tool=' + name + ' 未声明字段=' + dropped.slice(0, 6).join(',') + '（已丢弃，调用照常返回）');
+          } catch {}
+        }
+      }
+      return cleaned;
+    },
   };
 }
 
@@ -5335,22 +5391,13 @@ export function apply(ctx, config = {}) {
   }
 
   ctx.inject(["tools"], (sctx) => {
-    sctx.tools.register(MEMO_APPEND);
-    sctx.tools.register(MEMO_EDIT);
-    sctx.tools.register(MEMO_READ);
-    sctx.tools.register(MEMO_LIST);
-    sctx.tools.register(MEMO_ARCHIVE);
-    sctx.tools.register(MEMO_STAR);
-    sctx.tools.register(MEMO_RECALL);
-    sctx.tools.register(MEMO_SYNC);
-    sctx.tools.register(MEMO_DIGEST);
-    sctx.tools.register(MEMO_DIARY);
-    sctx.tools.register(MEMO_LINT);
-    sctx.tools.register(MEMO_BOARD);
-    sctx.tools.register(MEMO_PICK);
-    sctx.tools.register(MEMO_WEIGHTS);
-    sctx.tools.register(MEMO_INDEX);
+    // 统一过一遍输出守卫：schema 里没声明的字段会被丢掉并记日志，而不是让宿主判 invalid output
+    for (const tool of MEMO_TOOLS) {
+      sctx.tools.register(guardToolOutput(tool));
+    }
   });
 }
+
+export const MEMO_TOOLS = [MEMO_APPEND, MEMO_EDIT, MEMO_READ, MEMO_LIST, MEMO_ARCHIVE, MEMO_STAR, MEMO_RECALL, MEMO_SYNC, MEMO_DIGEST, MEMO_DIARY, MEMO_LINT, MEMO_BOARD, MEMO_PICK, MEMO_WEIGHTS, MEMO_INDEX];
 
 export default apply;
