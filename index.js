@@ -61,7 +61,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.73.2+market-copy';
+const BUILD = '2.73.3+index-status';
 
 export const inject = ['tools'];
 
@@ -2936,6 +2936,37 @@ function segTextCached(file, mtime, size) {
   return text;
 }
 
+
+/** 段索引状态：数磁盘、比索引，报告未入索引/已过期（v2.73.3）。 */
+export function segIndexStatus(memoDir, archiveDir) {
+  const idx = readSegIndex(memoDir);
+  const norm = (p) => path.resolve(p).toLowerCase();
+  const map = new Map(Object.entries(idx.files).map(([k, v]) => [norm(k), v]));
+  const disk = [];
+  try {
+    for (const s8 of fs.readdirSync(archiveDir)) {
+      if (!/^[0-9a-f]{6,12}$/i.test(s8)) continue;
+      const dir = path.join(archiveDir, s8);
+      for (const f of fs.readdirSync(dir)) {
+        if (!/^\d{2}\.md$/.test(f)) continue;
+        disk.push(path.join(dir, f));
+      }
+    }
+  } catch {}
+  let missing = 0;
+  let stale = 0;
+  for (const file of disk) {
+    const hit = map.get(norm(file));
+    if (!hit) { missing += 1; continue; }
+    try {
+      const s = fs.statSync(file);
+      if (hit.mtime !== s.mtimeMs || hit.size !== s.size) stale += 1;
+    } catch {}
+  }
+  const indexBytes = (() => { try { return fs.statSync(path.join(memoDir, SEG_INDEX_FILE)).size; } catch { return 0; } })();
+  return { segments: disk.length, indexFiles: map.size, indexBytes, missing, stale };
+}
+
 function readSegIndex(memoDir) {
   try {
     const j = JSON.parse(readIfExists(path.join(memoDir, SEG_INDEX_FILE)) ?? '{}');
@@ -3652,13 +3683,15 @@ const MEMO_INDEX = {
         indexFiles: { type: 'number' },
         indexBytes: { type: 'number' },
         archiveBytes: { type: 'number' },
+        missing: { type: 'number' },
+        stale: { type: 'number' },
       },
     },
     render: (_a, v) => [
       {
         type: 'text',
         text: v?.ok
-          ? `段索引「${v.action}」：磁盘 ${v.segments} 段 / 索引 ${v.indexFiles} 条，索引 ${(v.indexBytes / 1024).toFixed(0)} KB，归档 ${(v.archiveBytes / 1024 / 1024).toFixed(1)} MB`
+          ? `段索引「${v.action}」：磁盘 ${v.segments} 段 / 索引 ${v.indexFiles} 条（未入索引 ${v.missing ?? 0}、已过期 ${v.stale ?? 0}），索引 ${(v.indexBytes / 1024).toFixed(0)} KB，归档 ${(v.archiveBytes / 1024 / 1024).toFixed(1)} MB`
           : '段索引操作失败',
       },
     ],
@@ -3679,11 +3712,13 @@ const MEMO_INDEX = {
       } catch {}
       return n;
     })();
-    const r = action === 'rebuild' ? rebuildSegIndex(syncRefs.memoDir, archiveDir) : (() => {
-      const idx = readSegIndex(syncRefs.memoDir);
-      const bytes = (() => { try { return fs.statSync(path.join(syncRefs.memoDir, SEG_INDEX_FILE)).size; } catch { return 0; } })();
-      return { ok: true, segments: 0, indexFiles: Object.keys(idx.files).length, indexBytes: bytes };
-    })();
+    let r;
+    if (action === 'rebuild') {
+      r = rebuildSegIndex(syncRefs.memoDir, archiveDir);
+    } else {
+      // status 也要真的数磁盘（v2.73.3 修：以前这里恒返回 segments=0）
+      r = { ok: true, ...segIndexStatus(syncRefs.memoDir, archiveDir) };
+    }
     return { ...r, action, archiveBytes: dirBytes };
   },
 };

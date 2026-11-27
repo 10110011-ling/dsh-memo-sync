@@ -381,5 +381,35 @@ if (health.status === 0 && String(health.stdout).trim() === '200') {
   check('digest-model: 空白配置当没配；读不到主模型时返回空', e.provider === '' && e.model === '', JSON.stringify(e));
 }
 
+// 12) 段索引状态：数磁盘、比索引（v2.73.3）
+{
+  const fs2 = await import('node:fs');
+  const os2 = await import('node:os');
+  const path2 = await import('node:path');
+  const { segIndexStatus, rebuildSegIndex } = await import('../index.js');
+
+  const root = fs2.mkdtempSync(path2.join(os2.tmpdir(), 'memo-status-'));
+  const memoDir = path2.join(root, '备忘录');
+  const archiveDir = path2.join(root, '.memo-archive');
+  const s8 = path2.join(archiveDir, 'abc12345');
+  fs2.mkdirSync(memoDir, { recursive: true });
+  fs2.mkdirSync(s8, { recursive: true });
+  fs2.writeFileSync(path2.join(s8, '01.md'), '## #1 用户\n\n甲\n', 'utf8');
+  fs2.writeFileSync(path2.join(s8, '02.md'), '## #1 用户\n\n乙\n', 'utf8');
+
+  const before = segIndexStatus(memoDir, archiveDir);
+  check('status: 没索引时磁盘 2 段、未入索引 2', before.segments === 2 && before.missing === 2 && before.indexFiles === 0, JSON.stringify(before));
+
+  rebuildSegIndex(memoDir, archiveDir);
+  const after = segIndexStatus(memoDir, archiveDir);
+  check('status: 重建后对齐（missing=0 stale=0）', after.segments === 2 && after.indexFiles === 2 && after.missing === 0 && after.stale === 0, JSON.stringify(after));
+
+  fs2.appendFileSync(path2.join(s8, '02.md'), '新增一行\n', 'utf8');
+  const dirty = segIndexStatus(memoDir, archiveDir);
+  check('status: 改过的段算过期', dirty.stale === 1 && dirty.missing === 0, JSON.stringify(dirty));
+
+  fs2.rmSync(root, { recursive: true, force: true });
+}
+
 console.log(failed === 0 ? '\nALL PASS' : '\nFAILED ' + failed);
 process.exit(failed === 0 ? 0 : 1);
