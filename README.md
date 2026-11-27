@@ -52,7 +52,7 @@ memo_read changelog cursor="21712:37507" → 下一页
 _更早的变更记录已按月归档：`memo_read changelog-2026-10`_
 ```
 
-归档按时间顺序追加，`memo_read changelog-2026-10` 能按 id 读（超长同样可用 cursor 分页）。只轮转 `changelog`，其它 daily 条目不切；`对话摘要` 不再整份轮转：超过 16 KB 时把最旧的段折进 `_tiers/`（见下），保留最近 6 段原文纪要。
+归档按时间顺序追加，`memo_read changelog-2026-10` 能按 id 读（超长同样可用 cursor 分页）。只轮转 `changelog`，其它 daily 条目不切；`对话摘要` 不再整份轮转：超过 24 KB（`DIGEST_CAP`）时把最旧的段折进 `_tiers/`（见下），**保留最近 4 段**原文纪要（`TIER_KEEP`）。
 
 **作用域与文件触点（v2.18）**：明细 front matter 加一行 `scope:` 就生效（写 `memo_append(scope: ...)` 也行，仅新建条目时生效）：
 

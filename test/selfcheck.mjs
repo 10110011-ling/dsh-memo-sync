@@ -411,5 +411,23 @@ if (health.status === 0 && String(health.stdout).trim() === '200') {
   fs2.rmSync(root, { recursive: true, force: true });
 }
 
+// 13) 分页窗口是 16 KB（v2.74.2 修回；曾漂到 3000 字节）
+{
+  const { readBodyPage } = await import('../index.js');
+  const line = 'x'.repeat(99) + '\n';           // 每行 100 字节
+  const small = line.repeat(150);               // 15 KB：一页装得下
+  const p1 = readBodyPage(small);
+  check('paging: 15 KB 不分页', p1.text.length === small.length && p1.next === null, 'len=' + p1.text.length);
+
+  const big = line.repeat(300);                 // 30 KB：必须分两页以上
+  const p2 = readBodyPage(big);
+  const size = Buffer.byteLength(p2.text, 'utf8');
+  check('paging: 30 KB 一页约 16 KB', size <= 16000 && size > 15000, 'bytes=' + size);
+  check('paging: 有下一页游标', typeof p2.next === 'string', String(p2.next));
+
+  const p3 = readBodyPage(big, { cursor: p2.next });
+  check('paging: 翻页能接上', p3.from === p2.to && p3.text.length > 0, JSON.stringify({ from: p3.from, to: p3.to }));
+}
+
 console.log(failed === 0 ? '\nALL PASS' : '\nFAILED ' + failed);
 process.exit(failed === 0 ? 0 : 1);

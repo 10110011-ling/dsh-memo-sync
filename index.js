@@ -37,7 +37,9 @@ const ARCHIVE_SUBDIR = '_archive';
 const BANKUP_DIR = '.memo-bankups';
 const READ_CAP = 16000;
 /** memo_read 一页的默认上限：工具结果会随每一轮重发，所以默认给小页（约 3000 字节 ≈ 1000 字），要更多用 cursor 翻。 */
-const PAGE_CAP = 3000;
+// 单次 memo_read 分页窗口（字节）。文档与工具描述一直写 16 KB，代码曾漂到 3000（v2.74.2 修回）。
+// 注意：rotateChangelog 用的是同一个 READ_CAP，两者必须一致，否则「一页」的定义会有两个。
+const PAGE_CAP = 16000;
 const CHANGELOG_ID = 'changelog';
 /** 变更记录超过一页就轮转（最旧的整条进 _archive/changelog-<YYYY-MM>.md），保证 memo_read 一次能读全。 */
 const CHANGELOG_CAP = READ_CAP;
@@ -61,7 +63,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.74.1+detail-fix';
+const BUILD = '2.74.2+paging-fix';
 
 export const inject = ['tools'];
 
@@ -99,7 +101,7 @@ function clipUtf8(text, maxBytes) {
  * 页边界对齐到整行，避免把多字节字符或一句话切成两半；超长单行（比一页还长）才硬切。
  * 返回的 prev / next 是完整的窗口游标，原样传回来即可翻页，保证不重叠也不丢字节。
  */
-function readBodyPage(body, opts = {}) {
+export function readBodyPage(body, opts = {}) {
   const buf = Buffer.from(body, 'utf8');
   const total = buf.length;
   const cap = Number.isFinite(opts.cap) && opts.cap > 0 ? opts.cap : PAGE_CAP;
