@@ -15,9 +15,19 @@
 
 ## 安装
 
+从 npm 装（发包后可用）：
+
 ```sh
 dsh plugin --profile web add dsh-memo-sync
 ```
+
+**暂时也可以直接从 GitHub 装**（不依赖 npm，按 tag 锁版本）：
+
+```sh
+dsh plugin --profile web add github:10110011-ling/dsh-memo-sync#v2.74.4
+```
+
+> `dsh plugin` 本质是把参数转发给 profile 里的 pnpm，所以 npm 包名、git 地址、本地 tarball 都能装。
 
 默认把记忆放在 `~/.dsh/memory/`，不依赖任何人的工作区。想让它读写某个工作区的 `备忘录/`，在 profile 的 `cordis.patch.yml` 里用同 `id` + `name` 覆盖：
 
