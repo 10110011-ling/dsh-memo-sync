@@ -115,6 +115,22 @@ _更早的变更记录已按月归档：`memo_read changelog-2026-10`_
 - 返回值带 `filteredPrivate` / `archiveSkipped`，工具末尾会明说"已跳过 N 条私密条目""群聊范围：没翻原话归档"——不静默过滤
 - 目前 `对话摘要`、`陪伴节奏` 标了 private
 
+**v2.68 起：口径可以由宿主强制，不再只听调用方声明。**
+
+旧的 `audience` 是入参——模型自己传 `owner` 就能读私密条目，等于"私密靠承诺"。现在可以改成按会话判定：
+
+```yaml
+privacyMode: host          # arg（默认，旧行为）| host（按会话强制）
+ownerSessions:             # 会话 id 前缀白名单，命中才算主人；空 = 全部按 group
+  - session-163983d6
+  - session-abadcafe
+defaultAudience: group     # 拿不到会话 id 时按这个（CLI 单机可设 owner）
+```
+
+规则一句话：**host 模式下 `audience` 入参被忽略**，命中白名单 → owner，其余 → group（私密条目整条不出现、原文不搜）。生效时日志会记一行 `privacy host-mode owners=…`，配错了能立刻看出来。
+
+> 为什么默认还是 `arg`：本机单用户时按参数走更省事；只有"会有第二个人说话"的场合（QQ 群）才需要真强制。
+
 已知未做（等真接 QQ 再补）：稳定的 chat key（会话重建后记忆不散）、群成员身份映射与 α 门控、外发前的二次确认闸门。
 
 ## 召回计数与星图（v2.5）

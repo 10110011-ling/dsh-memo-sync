@@ -61,9 +61,27 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.67.8+digest-split';
+const BUILD = '2.68.0+privacy-host';
 
 export const inject = ['tools'];
+
+// ---------------------------------------------------------------- 隐私口径（v2.68）
+/**
+ * 私密条目到底能不能读，不该由调用方一句话说了算（模型自己传 owner 就能读）。
+ * host 模式改成按会话判定：会话 id 命中 ownerSessions 前缀才算主人，其余一律按群聊处理。
+ * 默认仍是 arg 模式（旧行为），要真正生效就在 config 里写 privacyMode: host + ownerSessions。
+ */
+const PRIVACY = { mode: 'arg', ownerSessions: [], defaultAudience: 'group' };
+
+export function resolveAudience(args, exec, cfg = PRIVACY) {
+  const declared = String(args?.audience ?? 'owner').toLowerCase() === 'group' ? 'group' : 'owner';
+  if (String(cfg.mode || 'arg').toLowerCase() !== 'host') return declared;
+  const sid = String(exec?.sessionId ?? exec?.agent?.id ?? '');
+  const raw = cfg.ownerSessions;
+  const owners = (Array.isArray(raw) ? raw : String(raw ?? '').split(/[,\s]+/)).map((s) => String(s)).filter(Boolean);
+  if (!sid) return String(cfg.defaultAudience || 'group').toLowerCase() === 'owner' ? 'owner' : 'group';
+  return owners.some((p) => sid.startsWith(p)) ? 'owner' : 'group';
+}
 
 /** 把可能超长的文本按 UTF-8 边界截断。 */
 function clipUtf8(text, maxBytes) {
@@ -1442,8 +1460,8 @@ const MEMO_EDIT = {
       return [{ type: 'text', text: `已改 ${v.id}：替换 1 处（${v.bytesBefore} → ${v.bytesAfter} B），备份 ${v.backup}` }];
     },
   },
-  async execute(args) {
-    const audience = String(args?.audience ?? 'owner').toLowerCase() === 'group' ? 'group' : 'owner';
+  async execute(args, exec) {
+    const audience = resolveAudience(args, exec);
     const r = editEntry({
       query: args?.query,
       find: args?.find,
@@ -1559,8 +1577,8 @@ const MEMO_READ = {
       return [{ type: 'text', text: `${head}\n\n${value.text}${note}` }];
     },
   },
-  async execute(args) {
-    const audience = String(args?.audience ?? 'owner').toLowerCase() === 'group' ? 'group' : 'owner';
+  async execute(args, exec) {
+    const audience = resolveAudience(args, exec);
     const cursor = typeof args?.cursor === 'string' && args.cursor.trim() ? args.cursor.trim() : undefined;
     const archive = readArchiveEntry(args?.query, audience, cursor);
     const r = archive ?? readEntry({ query: args?.query, memoPath: syncRefs.memoPath, memoDir: syncRefs.memoDir, audience, cursor });
@@ -1635,9 +1653,9 @@ const MEMO_LIST = {
       return [{ type: 'text', text: `共 ${value.total} 条：\n${rows.join('\n')}${tail}` }];
     },
   },
-  async execute(args) {
+  async execute(args, exec) {
     const all = listEntries(syncRefs.memoDir);
-    const audience = String(args?.audience ?? 'owner').toLowerCase() === 'group' ? 'group' : 'owner';
+    const audience = resolveAudience(args, exec);
     const q = String(args?.query ?? '').trim().toLowerCase();
     const matched = q
       ? all.filter((e) => e.id.toLowerCase().includes(q) || e.title.toLowerCase().includes(q) || e.tags.some((t) => t.toLowerCase().includes(q)))
@@ -3062,7 +3080,7 @@ const MEMO_RECALL = {
     const cue = String(args?.cue ?? '').trim();
     if (!cue) throw new Error('cue 不能为空');
     const limit = Number.isFinite(args?.limit) ? Math.min(6, Math.max(1, args.limit)) : 3;
-    const audience = String(args?.audience ?? 'owner').toLowerCase() === 'group' ? 'group' : 'owner';
+    const audience = resolveAudience(args, exec);
     const speakerArg = String(args?.speaker ?? 'any').toLowerCase();
     const speaker = speakerArg === 'user' ? 'user' : speakerArg === 'assistant' ? 'assistant' : 'any';
     const sessionId = String(exec?.sessionId ?? exec?.agent?.id ?? '');
@@ -4734,6 +4752,13 @@ export function apply(ctx, config = {}) {
   syncRefs.memoDir = memoDir;
   syncRefs.agentsPath = agentsPath;
   syncRefs.maxBytes = maxBytes;
+  // 隐私口径：默认沿用调用方声明（arg，旧行为）；写 privacyMode: host 才按会话强制
+  PRIVACY.mode = String(config?.privacyMode ?? 'arg').toLowerCase() === 'host' ? 'host' : 'arg';
+  PRIVACY.defaultAudience = String(config?.defaultAudience ?? 'group').toLowerCase() === 'owner' ? 'owner' : 'group';
+  PRIVACY.ownerSessions = Array.isArray(config?.ownerSessions)
+    ? config.ownerSessions.map(String)
+    : String(config?.ownerSessions ?? '').split(/[,\s]+/).filter(Boolean);
+  if (PRIVACY.mode === 'host') note('privacy host-mode owners=' + (PRIVACY.ownerSessions.join(',') || '（空，全部按 group）'));
   syncRefs.root = path.dirname(memoPath);
   syncRefs.seenPath = String(config?.autoDigestSeenPath ?? "");
   currentCtx = ctx;

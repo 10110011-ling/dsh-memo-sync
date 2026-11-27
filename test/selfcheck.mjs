@@ -139,6 +139,21 @@ if (health.status === 0 && String(health.stdout).trim() === '200') {
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 
+// 6) 隐私口径：host 模式下按会话判定，不听调用方声明（v2.68）
+{
+  const { resolveAudience } = await import('../index.js');
+  const arg = { mode: 'arg', ownerSessions: [], defaultAudience: 'group' };
+  check('privacy: arg 模式沿用声明（owner）', resolveAudience({ audience: 'owner' }, { sessionId: 'x' }, arg) === 'owner', '');
+  check('privacy: arg 模式沿用声明（group）', resolveAudience({ audience: 'group' }, { sessionId: 'x' }, arg) === 'group', '');
+
+  const host = { mode: 'host', ownerSessions: ['session-163983d6'], defaultAudience: 'group' };
+  check('privacy: host 模式命中白名单 = owner', resolveAudience({ audience: 'group' }, { sessionId: 'session-163983d6-abc' }, host) === 'owner', '');
+  check('privacy: host 模式不在白名单 = group（声明也压不住）', resolveAudience({ audience: 'owner' }, { sessionId: 'session-qq-group-1' }, host) === 'group', '');
+  check('privacy: host 模式拿不到会话 id 时按默认', resolveAudience({ audience: 'owner' }, {}, host) === 'group', '');
+  check('privacy: 默认值可设 owner（CLI 单机）', resolveAudience({}, {}, { ...host, defaultAudience: 'owner' }) === 'owner', '');
+  check('privacy: ownerSessions 传字符串也认', resolveAudience({}, { sessionId: 'session-abc' }, { mode: 'host', ownerSessions: 'session-a, session-b', defaultAudience: 'group' }) === 'owner', '');
+}
+
 // 5) 纪要：思考型模型把预算吃光时要加倍预算重试（fake llm，不联网）
 {
   const { digestText } = await import('../index.js');
