@@ -61,7 +61,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.70.2+seg-index-v2';
+const BUILD = '2.71.0+seg-text-cache';
 
 export const inject = ['tools'];
 
@@ -2857,6 +2857,29 @@ export function segTokens(text) {
   return [...set].slice(0, SEG_TOKEN_CAP).sort();
 }
 
+/**
+ * 段文件正文的内存缓存（v2.71）：同一个进程里反复 recall 时不再重读磁盘。
+ * 只缓存命中过的段，超过 400 段或 8 MB 就整体丢弃重来——缓存本来就可重建，不值得做 LRU。
+ */
+const segTextCache = new Map();
+const SEG_TEXT_MAX = 8 * 1024 * 1024;
+
+function segTextCached(file, mtime, size) {
+  const hit = segTextCache.get(file);
+  if (hit && hit.mtime === mtime && hit.size === size) return hit.text;
+  let text = '';
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch {
+    return null;
+  }
+  let bytes = 0;
+  for (const v of segTextCache.values()) bytes += v.text.length;
+  if (segTextCache.size > 400 || bytes > SEG_TEXT_MAX) segTextCache.clear();
+  segTextCache.set(file, { mtime, size, text });
+  return text;
+}
+
 function readSegIndex(memoDir) {
   try {
     const j = JSON.parse(readIfExists(path.join(memoDir, SEG_INDEX_FILE)) ?? '{}');
@@ -3014,12 +3037,8 @@ export function recallByCue({ memoDir, archiveDir, cue, limit = 3, includeArchiv
         continue;
       }
       scanned += 1;
-      let text = '';
-      try {
-        text = fs.readFileSync(seg.file, 'utf8');
-      } catch {
-        continue;
-      }
+      const text = segTextCached(seg.file, st.mtimeMs, st.size);
+      if (text == null) continue;
       if (!fresh) {
         segIdx.files[seg.file] = { mtime: st.mtimeMs, size: st.size, tokens: segTokens(text) };
         segDirty = true;
