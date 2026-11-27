@@ -61,7 +61,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.67.7+demo-screenshots';
+const BUILD = '2.67.8+digest-split';
 
 export const inject = ['tools'];
 
@@ -3615,6 +3615,11 @@ async function summarize(ctx, text, opts = {}) {
       note(`digest-budget-retry budget=${budgetTokens} round=${round}`);
       continue;
     }
+    // 预算到顶还是空：换格式重试撞的是同一堵墙，省掉这次调用，交给调用方降级（切半）。
+    if (!summary && truncated && budgetTokens >= 8000) {
+      note(`digest-budget-wall budget=${budgetTokens} round=${round}`);
+      return "";
+    }
     // 被截断就不算好结果：重试一次（多半是某条写太长），最后一次才接受并标注。
     if (valid && truncated && truncRetries < attempts - 1) {
       truncRetries += 1;
@@ -3651,6 +3656,23 @@ export function splitDigestText(text, chunkChars = 18000, maxChunks = 8) {
 }
 
 /**
+ * 单块归纳；到顶还出不来就把它对半切，各自归纳再拼（v2.67.6）。
+ * 18k 字一块对思考型模型太肥——reasoning 长度跟着输入走，切小之后 4000 就够。
+ * shortcut: 只降一级（再失败就整段失败），免得在长会话上滚雪球式烧调用。
+ */
+async function summarizeChunk(ctx, text, depth = 0) {
+  const part = await summarize(ctx, text, { system: CHUNK_SYSTEM, maxTokens: 4000, attempts: 2, requireImportant: false });
+  if (part) return part;
+  if (depth >= 1 || text.length < 4000) return "";
+  const half = Math.ceil(text.length / 2);
+  note(`digest-split depth=${depth + 1} in=${text.length}`);
+  const a = await summarizeChunk(ctx, text.slice(0, half), depth + 1);
+  const b = await summarizeChunk(ctx, text.slice(half), depth + 1);
+  if (!a || !b) return "";
+  return a + "\n" + b;
+}
+
+/**
  * 摘要入口：短文本一次归纳；长文本先逐块归纳，再把块摘要合并成一份总纪要。
  * 不这样做的话，会话日志只会被 clipHeadTail 截成 20k 头尾，中间的大段会漏掉。
  */
@@ -3665,12 +3687,7 @@ export async function digestText(ctx, text, opts = {}) {
   note(`digest-chunked chars=${s.length} chunks=${chunks.length} chunkChars=${chunks[0].length}`);
   const parts = [];
   for (let i = 0; i < chunks.length; i += 1) {
-    const part = await summarize(ctx, chunks[i], {
-      system: CHUNK_SYSTEM,
-      maxTokens: 4000, // 900/2000 都会被思考吃光：实测 4000 也偶发不够，靠下面翻倍兜底
-      attempts: 3,
-      requireImportant: false,
-    });
+    const part = await summarizeChunk(ctx, chunks[i]);
     if (!part) throw new Error(`长会话第 ${i + 1}/${chunks.length} 段归纳失败`);
     parts.push(part);
     note(`digest-chunk ${i + 1}/${chunks.length} in=${chunks[i].length} out=${part.length}`);

@@ -168,6 +168,46 @@ if (health.status === 0 && String(health.stdout).trim() === '200') {
   check('digest: 空正文+被截断 → 加倍预算重试', r.text.includes('【重要】') && seen[0] === 4000 && seen[1] === 8000, JSON.stringify(seen));
   check('digest: 重试一次就够（不多烧）', seen.length === 2, JSON.stringify(seen));
 
+  // 一大块（15000 字）归纳不出来 → 对半切，各自 4000 就能过
+  const mkLenCtx = (validFor, onCall) => ({
+    get(name) {
+      if (name === 'llm') return {
+        stream: (opts) => {
+          const len = opts.messages[0].content[0].text.length;
+          const good = len <= validFor;
+          if (onCall) onCall(len, good);
+          return (async function* () {
+            if (good) yield { type: 'text-delta', text: '【重要】\n- 一小段' };
+            yield { type: 'finish', reason: { kind: good ? 'stop' : 'max-tokens' } };
+          })();
+        },
+      };
+      if (name === 'agentDefaultModel') return { currentSelection: () => ({ provider: 'p', model: 'm' }) };
+      return null;
+    },
+  });
+  const big = 'x'.repeat(40000);
+  let longCalls = 0;
+  const r3 = await digestText(mkLenCtx(9000, (len) => { if (len > 9000) longCalls += 1; }), big, { maxChars: 100, chunkChars: 15000, maxChunks: 4 });
+  check('digest: 大块归纳不出来就切半', r3.text.includes('【重要】') && r3.chunks === 3, JSON.stringify({ chunks: r3.chunks, len: r3.text.length }));
+  check('digest: 切半前不会在 8000 上反复撞墙', longCalls <= 3 * 2, String(longCalls));
+
+  let calls = 0;
+  const alwaysEmpty = {
+    get(name) {
+      if (name === 'llm') return { stream: () => { calls += 1; return emptyTruncated(); } };
+      if (name === 'agentDefaultModel') return { currentSelection: () => ({ provider: 'p', model: 'm' }) };
+      return null;
+    },
+  };
+  let threw = false;
+  try {
+    await digestText(alwaysEmpty, big, { maxChars: 100, chunkChars: 15000, maxChunks: 4 });
+  } catch {
+    threw = true;
+  }
+  check('digest: 一直空就报错，不无限重试', threw && calls < 40, JSON.stringify({ threw, calls }));
+
   const ctx2 = mkCtx(() => emptyTruncated());
   const r2 = await digestText(ctx2, '短文本');
   check('digest: 一直空就返回空而不是死循环', r2.text === '' && r2.chunks === 1, JSON.stringify({ text: r2.text, chunks: r2.chunks }));
