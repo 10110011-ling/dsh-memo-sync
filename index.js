@@ -61,7 +61,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.68.0+privacy-host';
+const BUILD = '2.69.0+presence';
 
 export const inject = ['tools'];
 
@@ -493,6 +493,66 @@ function fingerprint(entries) {
   return entries.map((e) => [e.id, e.title, e.tags.join(','), e.order].join('\u0001')).join('\u0002');
 }
 
+// ---------------------------------------------------------------- 跨会话在场（v2.69）
+/**
+ * 每个会话都该知道别的会话在干什么。DSH 没有会话间消息通道，能过桥的只有备忘录。
+ * 做法：监听会话事件，把「谁（会话前 8 位）+ 多久前 + 最后一句话」写进 _presence.json（20 秒节流），
+ * 同步时压成一行注入目录页。这是**状态**，不是事件：超 30 分钟自动不显示。
+ * shortcut: 话题只取最后一条 user 文本前 16 字，剥掉注入；不做摘要（省 token，丢语义但便宜）。
+ */
+const PRESENCE_FILE = '_presence.json';
+const PRESENCE_TTL_MS = 30 * 60 * 1000;
+const PRESENCE_MAX = 4;
+const PRESENCE_TOPIC_CHARS = 16;
+let presenceLastWrite = 0;
+
+function readPresence(memoDir) {
+  try {
+    const j = JSON.parse(readIfExists(path.join(memoDir, PRESENCE_FILE)) ?? '{}');
+    return j && typeof j === 'object' ? j : {};
+  } catch {
+    return {};
+  }
+}
+
+/** 记一次在场；20 秒节流，避免每条消息都写盘。 */
+export function recordPresence(memoDir, sessionId, text, { topic = '' } = {}) {
+  const sid = String(sessionId || '').slice(0, 8);
+  if (!sid || !memoDir) return false;
+  const now = Date.now();
+  if (now - presenceLastWrite < 20_000) return false;
+  presenceLastWrite = now;
+  const all = readPresence(memoDir);
+  const clean = String(topic || text || '').replace(/\s+/g, ' ').trim();
+  all[sid] = { at: now, topic: clipChars(clean, PRESENCE_TOPIC_CHARS) };
+  const keep = Object.entries(all)
+    .filter(([, v]) => v && now - Number(v.at || 0) < PRESENCE_TTL_MS)
+    .sort((a, b) => (Number(b[1].at) || 0) - (Number(a[1].at) || 0))
+    .slice(0, 8);
+  try {
+    writeAtomic(path.join(memoDir, PRESENCE_FILE), JSON.stringify(Object.fromEntries(keep), null, 2) + '\n');
+  } catch {}
+  return true;
+}
+
+/** 压成一行给目录页；只列 30 分钟内活跃的，最多 4 条。 */
+export function presenceLine(memoDir, now = Date.now()) {
+  const rows = Object.entries(readPresence(memoDir))
+    .filter(([, v]) => v && now - Number(v.at || 0) < PRESENCE_TTL_MS)
+    .sort((a, b) => (Number(b[1].at) || 0) - (Number(a[1].at) || 0))
+    .slice(0, PRESENCE_MAX);
+  if (!rows.length) return '';
+  const ago = (ms) => {
+    const m = Math.max(0, Math.round((now - (Number(ms) || now)) / 60000));
+    if (m < 1) return '刚刚';
+    return m < 60 ? m + ' 分钟前' : Math.round(m / 60) + ' 小时前';
+  };
+  // 话题可能含原话，接群聊前把 presenceTopics 关掉，只留会话前缀 + 时间
+  const withTopic = syncRefs.presenceTopics !== false;
+  const parts = rows.map(([sid, v]) => sid + '（' + ago(v.at) + (withTopic && v.topic ? ' · ' + v.topic : '') + '）');
+  return '> 在场（最近 30 分钟）：' + parts.join(' · ') + ' —— 别的会话在干什么；不是你会话里发生的事。';
+}
+
 /**
  * 「索引重建于」的时间戳：只在结构变化时更新，存进 <memoDir>/_index.json。
  * 这样目录页不会每分钟变一次，但能看出索引是什么时候重建的。
@@ -539,6 +599,8 @@ export function buildIndex(entries, status, memoDir, builtAt, maxBytes) {
   if (status) {
     lines.push('', `**当前状态**：${status}`);
   }
+  const here = presenceLine(memoDir);
+  if (here) lines.push('', here);
   const persona = readPersona(memoDir);
   if (persona) {
     lines.push('', `**近况**：${persona}`);
@@ -4759,6 +4821,7 @@ export function apply(ctx, config = {}) {
     ? config.ownerSessions.map(String)
     : String(config?.ownerSessions ?? '').split(/[,\s]+/).filter(Boolean);
   if (PRIVACY.mode === 'host') note('privacy host-mode owners=' + (PRIVACY.ownerSessions.join(',') || '（空，全部按 group）'));
+  syncRefs.presenceTopics = config?.presenceTopics !== false;
   syncRefs.root = path.dirname(memoPath);
   syncRefs.seenPath = String(config?.autoDigestSeenPath ?? "");
   currentCtx = ctx;
@@ -4991,7 +5054,16 @@ export function apply(ctx, config = {}) {
           if (!id) return;
           const role = messageRoleOf(type);
           if (role) {
-            for (const text of extractText(event?.data)) rememberEvent(id, role, text);
+            for (const text of extractText(event?.data)) {
+              rememberEvent(id, role, text);
+              if (role === "user") {
+                try {
+                  // 群聊会话不把话题写进在场表（只留会话前缀 + 时间）
+                  const aud = resolveAudience({}, { sessionId: id });
+                  recordPresence(memoDir, id, aud === "group" ? "" : stripInjectedContext(String(text ?? ""), role));
+                } catch {}
+              }
+            }
           } else if (autoCfg.mode === "idle" && /turn\/end|session\/idle|turn\/complete/i.test(type)) {
             armAutoDigest(id);
           }

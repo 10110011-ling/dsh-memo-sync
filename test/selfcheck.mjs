@@ -139,6 +139,31 @@ if (health.status === 0 && String(health.stdout).trim() === '200') {
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 
+// 7) 跨会话在场：TTL、条数上限、群聊不带话题（v2.69）
+{
+  const fs2 = await import('node:fs');
+  const os2 = await import('node:os');
+  const path2 = await import('node:path');
+  const { presenceLine } = await import('../index.js');
+  const dir = fs2.mkdtempSync(path2.join(os2.tmpdir(), 'memo-presence-'));
+  const now = Date.now();
+  const write = (obj) => fs2.writeFileSync(path2.join(dir, '_presence.json'), JSON.stringify(obj), 'utf8');
+  write({
+    aaaaaaaa: { at: now - 60_000, topic: '在改向量索引' },
+    bbbbbbbb: { at: now - 5 * 60_000, topic: '' },
+    cccccccc: { at: now - 40 * 60_000, topic: '早就走了' },
+  });
+  const line = presenceLine(dir, now);
+  check('presence: 只列 30 分钟内的', line.includes('aaaaaaaa') && line.includes('bbbbbbbb') && !line.includes('cccccccc'), line);
+  check('presence: 带话题与相对时间', line.includes('在改向量索引') && line.includes('1 分钟前'), line);
+  check('presence: 明说是别的会话', line.includes('别的会话'), '');
+  write(Object.fromEntries(Array.from({ length: 6 }, (_, i) => ['s' + i + 'xxxxx', { at: now - i * 1000, topic: 't' }])));
+  check('presence: 最多 4 条', (presenceLine(dir, now).match(/s\dxxxxx/g) || []).length === 4, presenceLine(dir, now));
+  write({});
+  check('presence: 空表不注入', presenceLine(dir, now) === '', presenceLine(dir, now));
+  fs2.rmSync(dir, { recursive: true, force: true });
+}
+
 // 6) 隐私口径：host 模式下按会话判定，不听调用方声明（v2.68）
 {
   const { resolveAudience } = await import('../index.js');
