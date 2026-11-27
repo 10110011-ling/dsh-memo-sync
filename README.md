@@ -2,6 +2,9 @@
 
 **Directory-style long-term memory for DeepSeek Harness** — one markdown file per topic, only an auto-generated index injected into `AGENTS.md`, layered entries (core / fact / skill / daily / emotion) with recall counters, a verbatim conversation archive, a 3D star map, and cue-based recall.
 
+> **默认不调用任何模型、不联网、无遥测**，也不需要在本机装本地模型或额外 API Key。
+> 唯一的模型调用是「自动归纳成纪要」，**默认关闭**（`autoDigest: false`）；要用时默认复用你已有的主模型，也可以单独指定本地小模型（见下文「摘要单独用哪个模型」）。
+
 把**目录式记忆**自动变成每次新会话都能读到的全局指令：
 
 - **明细**：`<memoDir>/<id>.md`，一条主题一个文件，front matter 有 `id / title / tags / order / layer / visibility`
@@ -374,6 +377,7 @@ digestModel: qwen2.5:14b      # 例如本地 14B
 - **只影响纪要**：`memo_digest` / 自动归纳走这个模型，主对话、其它 agent 调用不受影响
 - **不填 = 旧行为**（跟主模型），所以默认升级不改任何东西；只写一半会被忽略，避免半吊子配置
 - 启动日志会打一行 `digest-model provider=… model=…`，确认它真的生效了
+- **不需要本地模型**：不配这两项就跟主模型走；没装 ollama 的人也能正常用，只是享受不到"零成本"
 - 代价：本地小模型出纪要质量弱于云端，长会话（十几万字符）在 CPU 上要几十秒到几分钟；**原话导出排在调模型之前**，模型慢/挂了也不丢原文
 
 > 判断依据：摘要是后台批处理，天然适合便宜/本地模型；主对话需要质量，维持云端。
