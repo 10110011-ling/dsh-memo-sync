@@ -61,7 +61,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.73.1+intro';
+const BUILD = '2.73.2+market-copy';
 
 export const inject = ['tools'];
 
