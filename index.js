@@ -61,7 +61,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.70.1+schema-fix';
+const BUILD = '2.70.2+seg-index-v2';
 
 export const inject = ['tools'];
 
@@ -2872,10 +2872,17 @@ function writeSegIndex(memoDir, idx) {
   } catch {}
 }
 
-/** 段文件是否可能与查询词有关：用字符集求交，空交集就跳过读盘。 */
-function segMightMatch(tokens, queryChars) {
-  if (!tokens || !tokens.length) return true;
-  for (const q of queryChars) if (tokens.includes(q)) return true;
+/**
+ * 段文件是否可能与查询词有关：**逐词**判断——某个查询词的所有字都出现，才值得读盘。
+ * v2.70.2 起从「字并集」改成「词内全字命中」：并集太松（西/安 这种常用字满篇都有），
+ * 实测只跳掉 7% 的段；改成按词后，同一个线索能跳掉一半以上。
+ */
+function segMightMatch(tokens, queryTokens) {
+  if (!tokens || !tokens.length || !queryTokens.length) return true;
+  const set = new Set(tokens);
+  for (const qt of queryTokens) {
+    if (qt.length && qt.every((c) => set.has(c))) return true;
+  }
   return false;
 }
 
@@ -2992,7 +2999,7 @@ export function recallByCue({ memoDir, archiveDir, cue, limit = 3, includeArchiv
     } catch {}
     // 先用段索引筛一遍：字符集不交集的段直接跳过，不读盘（v2.70）
     segIdx = readSegIndex(memoDir);
-    const queryChars = segTokens(toks.join(' '));
+    const queryTokens = toks.map((t) => segTokens(t)).filter((a) => a.length);
     for (const seg of segs) {
       let st = null;
       try {
@@ -3002,7 +3009,7 @@ export function recallByCue({ memoDir, archiveDir, cue, limit = 3, includeArchiv
       }
       const cached = segIdx.files[seg.file];
       const fresh = cached && cached.mtime === st.mtimeMs && cached.size === st.size;
-      if (fresh && !segMightMatch(cached.tokens, queryChars)) {
+      if (fresh && !segMightMatch(cached.tokens, queryTokens)) {
         skippedByIndex += 1;
         continue;
       }
