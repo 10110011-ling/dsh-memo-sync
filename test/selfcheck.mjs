@@ -1,0 +1,177 @@
+// 自检：语法 + 归档剥离规则 + 本地归档服务（若在跑）。无依赖，node test/selfcheck.mjs
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+let failed = 0;
+const ok = (name) => console.log('  ok   ' + name);
+const bad = (name, detail) => { failed += 1; console.log('  FAIL ' + name + (detail ? ' :: ' + detail : '')); };
+const check = (name, cond, detail) => (cond ? ok(name) : bad(name, detail));
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+process.chdir(root);
+
+// 1) 语法
+for (const f of ['index.js', 'client.js']) {
+  const r = spawnSync(process.execPath, ['--check', f], { encoding: 'utf8' });
+  // DSH 沙箱里 node 起 node 会 EPERM；不是代码问题，跳过并说明（index.js 后面会被 import 顺带校验）
+  if (r.error && String(r.error.code || '').toUpperCase().includes('EPERM')) {
+    console.log('  skip syntax ' + f + '（沙箱不许嵌套起进程，用 --check 单独跑）');
+  } else {
+    check('syntax ' + f, r.status === 0, (r.stderr || '').trim().split('\n')[0]);
+  }
+}
+
+// 2) stripInjectedContext：注入剥掉、正文不丢
+const src = fs.readFileSync('index.js', 'utf8');
+const m = src.match(/function stripInjectedContext\(text, role\) \{[\s\S]*?\n\}/);
+if (!m) bad('stripInjectedContext found');
+else {
+  const fn = new Function('text', 'role', 'return (' + m[0] + ')(text, role)');
+  const cases = [
+    ['纯注入', 'Time sampled while preparing turn 16 ... Browser time zone for this request: Asia/Shanghai', undefined, ''],
+    ['正文+块', '这个插件是干嘛的\n\n<system-reminder>Time sampled while preparing turn 5</system-reminder>', undefined, '这个插件是干嘛的'],
+    ['正文+尾巴', '帮我看下端口\n\nTime sampled while preparing turn 3', undefined, '帮我看下端口'],
+    ['正文引用标签', '我说过要保留 <system-reminder> 标签原样', undefined, '我说过要保留 <system-reminder> 标签原样'],
+    ['普通句', '普通一句话', undefined, '普通一句话'],
+    // 2026-11-26 新增三类伪 user 消息
+    ['审批策略通知', 'The user changed the approval policy from "ask the user for approval" to "never ask the user for approval".', 'user', ''],
+    ['重复调用警告', 'Repeated tool call detected: - tool: job_output - consecutive_calls: 5', 'user', ''],
+    ['重复调用警告2', 'You are repeating the exact same tool call with identical arguments. Carefully analyze', 'user', ''],
+    ['压缩摘要', '## Primary Request and Intent\n\n- Original arc: deploy MOSS-Image', 'user', ''],
+    ['checkpoint 壳', 'This is an automatically generated checkpoint condensing an earlier span', 'user', ''],
+    ['checkpoint 残片', '</compacted-summary>', 'user', ''],
+    ['状态行', '[状态] 2026-11-26 12:39 · 第 25 步', 'user', ''],
+    // 助手正文里引用这些字样不能删
+    ['助手引用压缩标题', '## Primary Request and Intent 这种标题是压缩摘要的，不是用户说的', 'assistant', '## Primary Request and Intent 这种标题是压缩摘要的，不是用户说的'],
+    ['助手引用审批句', 'The user changed the approval policy 这行其实是系统通知', 'assistant', 'The user changed the approval policy 这行其实是系统通知'],
+  ];
+  for (const [name, input, role, want] of cases) {
+    const got = fn(input, role);
+    check('strip: ' + name, got === want, JSON.stringify(got));
+  }
+}
+
+// 3) 本地归档服务（在跑才测；没跑跳过不算失败）
+const base = 'http://127.0.0.1:8791';
+const health = spawnSync('curl', ['-s', '-o', 'NUL', '-w', '%{http_code}', '--max-time', '3', base + '/'], { encoding: 'utf8' });
+if (health.status === 0 && String(health.stdout).trim() === '200') {
+  check('http root 200', true);
+  const trav = spawnSync('curl', ['-s', '-o', 'NUL', '-w', '%{http_code}', '--path-as-is', '--max-time', '3', base + '/..%2f..%2fWindows%2fwin.ini'], { encoding: 'utf8' });
+  check('http traversal 400', String(trav.stdout).trim() === '400', String(trav.stdout).trim());
+  const malformed = spawnSync('curl', ['-s', '-o', 'NUL', '-w', '%{http_code}', '--path-as-is', '--max-time', '3', base + '/%ZZ'], { encoding: 'utf8' });
+  check('http malformed 400', String(malformed.stdout).trim() === '400', String(malformed.stdout).trim());
+  const after = spawnSync('curl', ['-s', '-o', 'NUL', '-w', '%{http_code}', '--max-time', '3', base + '/'], { encoding: 'utf8' });
+  check('http survives malformed', String(after.stdout).trim() === '200', String(after.stdout).trim());
+} else {
+  console.log('  skip http：8791 没在跑');
+}
+
+// 4) 写盘护栏 / 手记 / 收敛权重（v2.67）
+{
+  const os = await import('node:os');
+  const {
+    verifyAgentsWrite,
+    appendPick,
+    weightReport,
+    syncOnce,
+  } = await import('../index.js');
+  const BEGIN = '<!-- MEMO:BEGIN 由 dsh-memo-sync 自动生成，勿手改 -->';
+  const END = '<!-- MEMO:END -->';
+  const mk = (inner) => '开头一段\n\n' + BEGIN + '\n\n' + inner + '\n\n' + END + '\n\n尾巴一段\n';
+
+  const good = verifyAgentsWrite(mk('旧目录'), mk('新目录'));
+  check('guard: 正常写入放行', good.ok === true, JSON.stringify(good));
+  const outside = verifyAgentsWrite(mk('旧目录'), mk('新目录').replace('尾巴一段', '尾巴被改了'));
+  check('guard: 块外被改要拦', outside.ok === false && /外面/.test(outside.why || ''), JSON.stringify(outside));
+  const lostEnd = verifyAgentsWrite(mk('旧目录'), '开头\n\n' + BEGIN + '\n\n新目录\n');
+  check('guard: 丢了 END 要拦', lostEnd.ok === false, JSON.stringify(lostEnd));
+  const dup = verifyAgentsWrite(mk('旧目录'), mk('新目录') + '\n' + BEGIN + '\n');
+  check('guard: 重复 BEGIN 要拦', dup.ok === false, JSON.stringify(dup));
+  const empty = verifyAgentsWrite(mk('旧目录'), mk(''));
+  check('guard: 空块要拦', empty.ok === false, JSON.stringify(empty));
+  const first = verifyAgentsWrite('原本没有标记块\n', '原本没有标记块\n\n' + BEGIN + '\n\n第一次写\n\n' + END + '\n');
+  check('guard: 首次插入放行', first.ok === true, JSON.stringify(first));
+
+  // 手记：3 条上限 / 隐私拒写 / 今天没什么 / 月份分节
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'memo-pick-'));
+  const memoDir = path.join(tmp, '备忘录');
+  fs.mkdirSync(memoDir, { recursive: true });
+  const p1 = appendPick({ memoDir, memoPath: path.join(tmp, '备忘录.md'), date: '2026-11-26', items: ['今天把护栏写完了', '有点困'] });
+  check('pick: 正常写 2 条', p1.ok && p1.written === 2, JSON.stringify(p1));
+  const p2 = appendPick({ memoDir, memoPath: path.join(tmp, '备忘录.md'), date: '2026-11-26', items: ['第三条'] });
+  check('pick: 同一天补到 3 条', p2.ok && p2.written === 1, JSON.stringify(p2));
+  const p3 = appendPick({ memoDir, memoPath: path.join(tmp, '备忘录.md'), date: '2026-11-26', items: ['第四条'] });
+  check('pick: 超过 3 条要拒', p3.ok === true && p3.skipped === true, JSON.stringify(p3));
+  const p4 = appendPick({ memoDir, memoPath: path.join(tmp, '备忘录.md'), date: '2026-11-27', items: ['QQ 123456789 那人说的', '正常一条'] });
+  check('pick: 号码拒写', p4.ok && p4.written === 1 && (p4.rejected || []).length === 1, JSON.stringify(p4));
+  const p5 = appendPick({ memoDir, memoPath: path.join(tmp, '备忘录.md'), date: '2026-11-28', items: [] });
+  check('pick: 空数组写今天没什么', p5.ok && p5.written === 1, JSON.stringify(p5));
+  const body = fs.readFileSync(path.join(memoDir, '手记.md'), 'utf8');
+  check('pick: 月份分节只一份', (body.match(/^## 2026-11$/gm) || []).length === 1, String((body.match(/^## .*/gm) || []).join(',')));
+  check('pick: 落盘是 private + daily', /visibility: private/.test(body) && /layer: daily/.test(body), '');
+
+  // 权重：公式 + 上限
+  const w = weightReport(memoDir);
+  check('weights: 手记进表', w.ok && w.total >= 1, JSON.stringify({ total: w.total }));
+  const pickRow = (w.rows || []).find((r) => r.id === '手记');
+  check('weights: 新条目 = 基准 + 新近度 2', pickRow && pickRow.weight === 3.5, JSON.stringify(pickRow));
+  check('weights: 7 天内不淘汰', pickRow && pickRow.protected === true, JSON.stringify(pickRow?.protected));
+
+  // 同步端到端：块写进去、块外不动、锁清掉、快照留下
+  const agents = path.join(tmp, 'AGENTS.md');
+  fs.writeFileSync(agents, '手写的一段\n\n不能动\n', 'utf8');
+  const s1 = syncOnce({ memoDir, memoPath: path.join(tmp, '备忘录.md'), agentsPath: agents, lockFile: path.join(tmp, '.lock') });
+  const after1 = fs.readFileSync(agents, 'utf8');
+  check('sync: 写入成功', s1.ok === true && s1.changed === true, JSON.stringify(s1));
+  check('sync: 块进去了', after1.includes(BEGIN) && after1.includes(END), '');
+  check('sync: 块外原文还在', after1.startsWith('手写的一段\n\n不能动'), JSON.stringify(after1.slice(0, 40)));
+  check('sync: 锁已释放', !fs.existsSync(path.join(tmp, '.lock')), '');
+  check('sync: 留了快照', fs.existsSync(path.join(tmp, '.memo-bankups', 'agents')), '');
+  const s2 = syncOnce({ memoDir, memoPath: path.join(tmp, '备忘录.md'), agentsPath: agents, lockFile: path.join(tmp, '.lock') });
+  check('sync: 二次同步不重写', s2.ok === true && s2.changed === false, JSON.stringify(s2));
+  // 独占锁：占着锁时同步要拒绝，而不是硬写
+  fs.writeFileSync(path.join(tmp, '.lock'), 'x', 'utf8');
+  const s3 = syncOnce({ memoDir, memoPath: path.join(tmp, '备忘录.md'), agentsPath: agents, lockFile: path.join(tmp, '.lock') });
+  check('sync: 锁被占时拒绝写', s3.ok === false && /同步正在进行/.test(s3.reason || ''), JSON.stringify(s3));
+  fs.rmSync(path.join(tmp, '.lock'), { force: true });
+  fs.rmSync(tmp, { recursive: true, force: true });
+}
+
+// 5) 纪要：思考型模型把预算吃光时要加倍预算重试（fake llm，不联网）
+{
+  const { digestText } = await import('../index.js');
+  const mkCtx = (mkStream) => {
+    let n = 0;
+    return {
+      get(name) {
+        if (name === 'llm') return { stream: (opts) => mkStream(n++, opts) };
+        if (name === 'agentDefaultModel') return { currentSelection: () => ({ provider: 'p', model: 'm' }) };
+        return null;
+      },
+    };
+  };
+  const emptyTruncated = async function* () {
+    yield { type: 'finish', reason: { kind: 'max-tokens' } };
+  };
+  const good = async function* () {
+    yield { type: 'text-delta', text: '【重要】\n- 做完了\n【未完成】\n无\n【无关】\n略去 3 条' };
+    yield { type: 'finish', reason: { kind: 'stop' } };
+  };
+  const seen = [];
+  const ctx = mkCtx((i, opts) => {
+    seen.push(opts.maxTokens);
+    return i === 0 ? emptyTruncated() : good();
+  });
+  const r = await digestText(ctx, '短文本');
+  check('digest: 空正文+被截断 → 加倍预算重试', r.text.includes('【重要】') && seen[0] === 4000 && seen[1] === 8000, JSON.stringify(seen));
+  check('digest: 重试一次就够（不多烧）', seen.length === 2, JSON.stringify(seen));
+
+  const ctx2 = mkCtx(() => emptyTruncated());
+  const r2 = await digestText(ctx2, '短文本');
+  check('digest: 一直空就返回空而不是死循环', r2.text === '' && r2.chunks === 1, JSON.stringify({ text: r2.text, chunks: r2.chunks }));
+}
+
+console.log(failed === 0 ? '\nALL PASS' : '\nFAILED ' + failed);
+process.exit(failed === 0 ? 0 : 1);

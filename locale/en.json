@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Memory",
+    "description": "Directory-style long-term memory: one markdown file per topic under 备忘录/, with only an auto-generated index page injected into AGENTS.md; bodies are read on demand with memo_read. Layered (core/fact/skill/daily/emotion), stale entries flagged not deleted. Verbatim archives live in .memo-archive/ (30 messages per segment) with harness-injected pseudo-user messages stripped on export. Three-part digests fold into a tier file past 16 KB. Conversation view ships a 3D star map; a read-only page at http://127.0.0.1:8791/ browses the archive. 14 tools: memo_list / memo_read / memo_append / memo_edit / memo_archive / memo_recall / memo_digest / memo_diary / memo_pick / memo_weights / memo_sync / memo_star / memo_lint / memo_board. With audience:\"group\" private entries and the archive are invisible.",
+    "detail": "docs/DETAIL.md"
+  }
+}

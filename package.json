@@ -1,0 +1,69 @@
+{
+  "name": "dsh-memo-sync",
+  "version": "2.67.7",
+  "private": false,
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "test": "node test/selfcheck.mjs"
+  },
+  "author": "10110011-ling",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/10110011-ling/dsh-memo-sync.git"
+  },
+  "homepage": "https://github.com/10110011-ling/dsh-memo-sync#readme",
+  "bugs": {
+    "url": "https://github.com/10110011-ling/dsh-memo-sync/issues"
+  },
+  "description": "Directory-style long-term memory for DeepSeek Harness: one markdown file per topic, only an auto-generated index injected into AGENTS.md, layered entries with recall counters, verbatim conversation archive, and a 3D star map.",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "memory",
+    "memo",
+    "recall",
+    "context",
+    "star-map",
+    "backup",
+    "archive",
+    "session-log"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./client": "./client.js"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  },
+  "files": [
+    "index.js",
+    "backup.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "prompts",
+    "docs",
+    "assets",
+    "screenshots.json",
+    "icon.svg",
+    "icon.png",
+    "LICENSE",
+    "README.md"
+  ]
+}

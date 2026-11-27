@@ -1,0 +1,13 @@
+# 把「记忆」（dsh-memo-sync）挂进 profile。
+# 默认路径是 ~/.dsh/memory/（装机即用，不依赖任何人的工作区）；
+# 想让它读写某个工作区的 备忘录/，就在 profile 的 cordis.patch.yml 里用
+# 同 id + name 覆盖 memoPath / memoDir。
+- insert:
+    - id: memo-sync
+      name: 'dsh-memo-sync'
+      config:
+        maxBytes: 8192
+        autoDigest: false        # 自动归纳会调用模型花钱，默认关；要开改 true
+        autoDigestMode: 'archive'      # archive = 会话归档时；idle = 闲置兜底
+        autoDigestPollMs: 30000        # 归档列表轮询间隔
+        autoDigestMinMessages: 4       # 少于此条数不总结
