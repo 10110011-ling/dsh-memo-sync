@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 let failed = 0;
@@ -11,6 +12,8 @@ const check = (name, cond, detail) => (cond ? ok(name) : bad(name, detail));
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 process.chdir(root);
+// 自检会调 note()：把日志指到临时文件，别污染 ~/.dsh/memo-sync.log（v2.69.1）
+process.env.DSH_MEMO_LOG = path.join(os.tmpdir(), 'memo-selfcheck.log');
 
 // 1) 语法
 for (const f of ['index.js', 'client.js']) {

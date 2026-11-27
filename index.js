@@ -61,7 +61,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.69.1+budget-ids';
+const BUILD = '2.69.2+log-isolation';
 
 export const inject = ['tools'];
 
@@ -4595,12 +4595,14 @@ export function shouldMarkArchived(outcome) {
   return outcome?.status === "ok" || outcome?.status === "skip";
 }
 
+/** 运行日志路径；测试用 DSH_MEMO_LOG 指到临时文件，别污染真日志（v2.69.1）。 */
+function logPath() {
+  return process.env.DSH_MEMO_LOG || path.join(os.homedir(), '.dsh', 'memo-sync.log');
+}
+
 function note(line) {
   try {
-    fs.appendFileSync(
-      path.join(os.homedir(), ".dsh", "memo-sync.log"),
-      `${new Date().toISOString()} ${line}\n`,
-    );
+    fs.appendFileSync(logPath(), `${new Date().toISOString()} ${line}\n`);
   } catch {}
 }
 
@@ -4704,14 +4706,14 @@ async function runAutoDigest(sessionId) {
     st.digested = (transcript.get(sessionId) ?? []).length;
     try {
       fs.appendFileSync(
-        path.join(os.homedir(), ".dsh", "memo-sync.log"),
+        logPath(),
         `${new Date().toISOString()} auto-digest session=${sessionId} msgs=${built.slice} bytes=${s.agentsBytes ?? 0}\n`,
       );
     } catch {}
   } catch (error) {
     try {
       fs.appendFileSync(
-        path.join(os.homedir(), ".dsh", "memo-sync.log"),
+        logPath(),
         `${new Date().toISOString()} auto-digest FAILED session=${sessionId} ${String(error?.message ?? error).slice(0, 160)}\n`,
       );
     } catch {}
@@ -5078,7 +5080,7 @@ export function apply(ctx, config = {}) {
 
   try {
     fs.appendFileSync(
-      path.join(os.homedir(), ".dsh", "memo-sync.log"),
+      logPath(),
       `${new Date().toISOString()} apply build=${BUILD} memoDir=${memoDir} autoDigest=${autoCfg.enabled} mode=${autoCfg.mode}\n`,
     );
   } catch {}
