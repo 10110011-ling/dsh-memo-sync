@@ -253,5 +253,33 @@ if (health.status === 0 && String(health.stdout).trim() === '200') {
   check('digest: 一直空就返回空而不是死循环', r2.text === '' && r2.chunks === 1, JSON.stringify({ text: r2.text, chunks: r2.chunks }));
 }
 
+// 8) 注入预算超限时，要能说出「哪些没注入」（v2.69.1）
+{
+  const fs2 = await import('node:fs');
+  const os2 = await import('node:os');
+  const path2 = await import('node:path');
+  const { buildIndex } = await import('../index.js');
+  const dir = fs2.mkdtempSync(path2.join(os2.tmpdir(), 'memo-budget-'));
+  const entries = Array.from({ length: 30 }, (_, i) => ({
+    id: 'e' + String(i).padStart(2, '0'),
+    name: 'e' + i + '.md',
+    file: '',
+    title: '条目' + i,
+    tags: ['关键词甲', '关键词乙', '关键词丙'],
+    order: i,
+    layer: 'fact',
+    visibility: 'shared',
+    scope: '',
+    bytes: 100,
+    mtime: Date.now() - i * 1000,
+  }));
+  const out = buildIndex(entries, '', dir, '2026-01-01 00:00', 1200);
+  const mark = '没注入的是';
+  const tail = out.indexOf(mark) >= 0 ? out.slice(out.indexOf(mark)) : '';
+  check('budget: 超预算时列出未注入的 id', mark && tail.length > 0, out.slice(-200));
+  check('budget: 未注入那段里至少有一个真 id', /\`e\d\d\`/.test(tail), tail.slice(0, 160));
+  fs2.rmSync(dir, { recursive: true, force: true });
+}
+
 console.log(failed === 0 ? '\nALL PASS' : '\nFAILED ' + failed);
 process.exit(failed === 0 ? 0 : 1);

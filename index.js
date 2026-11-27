@@ -61,7 +61,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.69.0+presence';
+const BUILD = '2.69.1+budget-ids';
 
 export const inject = ['tools'];
 
@@ -639,13 +639,13 @@ export function buildIndex(entries, status, memoDir, builtAt, maxBytes) {
   // 放不下时按 mtime 从新到旧挑（序号沿用原编号），避免把最新写的丢掉。
   // shortcut: 只对长期层做预算取舍；日常层压成一行所以不进预算。若长期层也撑爆，
   // 升级方案是「按层只留 id 的极简列表」或「AGENTS.md 只放指针、目录另存文件」。
-  const footerReserve = 240;
+  const footerReserve = 400; // 未注入提示要列 id，留足（v2.69.1）
   const fixedBytes =
     Buffer.byteLength(lines.join('\n') + '\n', 'utf8') + footerReserve + Buffer.byteLength(shortLine ? shortLine + '\n' : '', 'utf8');
   const rowBudget = budget ? Math.max(0, budget - fixedBytes) : Infinity;
   const planned = longEntries.map(({ e, k }) => {
     const row = rowOf(e, k);
-    return { k, row, cost: Buffer.byteLength(row + '\n', 'utf8'), mtime: e.mtime || 0 };
+    return { k, id: e.id, row, cost: Buffer.byteLength(row + '\n', 'utf8'), mtime: e.mtime || 0 };
   });
   const rowTotal = planned.reduce((n, p) => n + p.cost, 0);
 
@@ -672,9 +672,13 @@ export function buildIndex(entries, status, memoDir, builtAt, maxBytes) {
   lines.push('', `_${rebuilt}共 ${entries.length} 条 · 明细合计 ${fmtSize(total)}_`);
   const usedBytes = Buffer.byteLength(lines.join('\n') + '\n', 'utf8');
   if (skipped > 0) {
+    // 只说「还有 N 条」没用：模型既不知道跳了什么，也不会去读。列出 id 才能取。
+    const missed = planned.filter((p) => !keep.has(p.k)).map((p) => p.id);
+    const shown = missed.slice(0, 8).map((id) => `\`${id}\``);
+    const more = missed.length > shown.length ? ` 等 ${missed.length} 条` : '';
     lines.push(
       '',
-      `_（预算 ${budget} 字节，已注入长期层 ${added}/${longEntries.length} 条（优先保留最新的，序号沿用原编号）；还有 ${skipped} 条未注入 —— 用 memo_list 看全量、memo_read 取正文）_`,
+      `_（预算 ${budget} 字节，已注入长期层 ${added}/${longEntries.length} 条（优先保留最新的，序号沿用原编号）。没注入的是：${shown.join(' · ')}${more} —— 要哪条直接 memo_read <id>，全量用 memo_list）_`,
     );
   } else if (budget > 0 && usedBytes > budget * 0.8) {
     // 80% 预警：等表挤掉条目才提示已经太晚，提前提示去归档
