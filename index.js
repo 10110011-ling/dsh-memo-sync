@@ -61,7 +61,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.69.4+presence-fix';
+const BUILD = '2.70.0+seg-index';
 
 export const inject = ['tools'];
 
@@ -2836,6 +2836,49 @@ function recordTouchesFromExec(exec) {
   }
 }
 
+// ---------------------------------------------------------------- 归档段索引（v2.70）
+/**
+ * memo_recall 每次都要把 .memo-archive 里几百个段文件从头读一遍（1.7 MB）。
+ * 这里给每个「段文件」存一份**字符集**（CJK 单字 + 英文词），查询时先用它筛掉不可能命中的段，
+ * 再只读候选文件。索引按 mtime+size 失效，缺的懒补，不用单独的构建步骤。
+ * shortcut: 只存单字/词，不存二元组——够用来"跳过"，精确匹配仍由读文件后的 includes 决定。
+ */
+const SEG_INDEX_FILE = '_segidx.json';
+const SEG_TOKEN_CAP = 1200;
+
+export function segTokens(text) {
+  const s = String(text || '');
+  const set = new Set();
+  for (const ch of s) {
+    const c = ch.codePointAt(0);
+    if (c >= 0x3400 && c <= 0x9fff) set.add(ch);
+  }
+  for (const w of s.toLowerCase().match(/[a-z0-9_-]{2,}/g) || []) set.add(w);
+  return [...set].slice(0, SEG_TOKEN_CAP).sort();
+}
+
+function readSegIndex(memoDir) {
+  try {
+    const j = JSON.parse(readIfExists(path.join(memoDir, SEG_INDEX_FILE)) ?? '{}');
+    return j && typeof j.files === 'object' ? j : { v: 1, files: {} };
+  } catch {
+    return { v: 1, files: {} };
+  }
+}
+
+function writeSegIndex(memoDir, idx) {
+  try {
+    writeAtomic(path.join(memoDir, SEG_INDEX_FILE), JSON.stringify({ v: 1, builtAt: new Date().toISOString(), files: idx.files }) + '\n');
+  } catch {}
+}
+
+/** 段文件是否可能与查询词有关：用字符集求交，空交集就跳过读盘。 */
+function segMightMatch(tokens, queryChars) {
+  if (!tokens || !tokens.length) return true;
+  for (const q of queryChars) if (tokens.includes(q)) return true;
+  return false;
+}
+
 export function recallByCue({ memoDir, archiveDir, cue, limit = 3, includeArchive = true, includeRecent = false, mark = false, suppressDays = 7, audience = 'owner', speaker = 'any', files = [], sessionId = '' }) {
   const toks = cueTokens(cue);
   if (!toks.length) return { entries: [], archive: [], scanned: 0, fallback: false, suppressed: [], filteredPrivate: 0, archiveSkipped: false };
@@ -2935,6 +2978,9 @@ export function recallByCue({ memoDir, archiveDir, cue, limit = 3, includeArchiv
   const tierHits = [];
   let scanned = 0;
   const archiveSkipped = audience === 'group';
+  let segIdx = null;
+  let segDirty = false;
+  let skippedByIndex = 0;
   if (includeArchive && !archiveSkipped) {
     const segs = [];
     try {
@@ -2944,13 +2990,32 @@ export function recallByCue({ memoDir, archiveDir, cue, limit = 3, includeArchiv
         for (const f of fs.readdirSync(dir)) if (/^\d{2}\.md$/.test(f)) segs.push({ s8, f, file: path.join(dir, f) });
       }
     } catch {}
+    // 先用段索引筛一遍：字符集不交集的段直接跳过，不读盘（v2.70）
+    segIdx = readSegIndex(memoDir);
+    const queryChars = segTokens(toks.join(' '));
     for (const seg of segs) {
+      let st = null;
+      try {
+        st = fs.statSync(seg.file);
+      } catch {
+        continue;
+      }
+      const cached = segIdx.files[seg.file];
+      const fresh = cached && cached.mtime === st.mtimeMs && cached.size === st.size;
+      if (fresh && !segMightMatch(cached.tokens, queryChars)) {
+        skippedByIndex += 1;
+        continue;
+      }
       scanned += 1;
       let text = '';
       try {
         text = fs.readFileSync(seg.file, 'utf8');
       } catch {
         continue;
+      }
+      if (!fresh) {
+        segIdx.files[seg.file] = { mtime: st.mtimeMs, size: st.size, tokens: segTokens(text) };
+        segDirty = true;
       }
       let searchText = text;
       let hitSpeaker = 'any';
@@ -3022,6 +3087,7 @@ export function recallByCue({ memoDir, archiveDir, cue, limit = 3, includeArchiv
       ...tiers.map((t) => ({ key: t.key, hash: t.hash })),
     ]);
   }
+  if (segDirty && segIdx) writeSegIndex(memoDir, segIdx);
   const fallback = entries.some((e) => e.match === 'fallback') || archive.some((a) => a.match === 'fallback');
   const empty = !entries.length && !archive.length && !tiers.length;
   // 零结果要说清楚「没找到 ≠ 没发生过」，并给出下一步：换词，或按目录/时间翻
@@ -3034,6 +3100,7 @@ export function recallByCue({ memoDir, archiveDir, cue, limit = 3, includeArchiv
     entriesScanned: listEntries(memoDir).length,
     archiveScanned: scanned,
     archiveSearched: !archiveSkipped,
+    archiveSkippedByIndex: skippedByIndex,
   };
   return { entries, archive, tiers, scanned, fallback, suppressed, filteredPrivate, filteredSession, filteredFile, archiveSkipped, coverage, ...(note ? { note } : {}) };
 }
@@ -3452,6 +3519,89 @@ const MEMO_PICK = {
   },
   async execute(args) {
     return appendPick({ items: args?.items, date: args?.date, memoPath: syncRefs.memoPath, memoDir: syncRefs.memoDir });
+  },
+};
+
+
+export function rebuildSegIndex(memoDir, archiveDir) {
+  const idx = { v: 1, files: {} };
+  let segs = 0;
+  try {
+    for (const s8 of fs.readdirSync(archiveDir)) {
+      if (!/^[0-9a-f]{6,12}$/i.test(s8)) continue;
+      const dir = path.join(archiveDir, s8);
+      let names = [];
+      try { names = fs.readdirSync(dir); } catch { continue; }
+      for (const f of names) {
+        if (!/^\d{2}\.md$/.test(f)) continue;
+        const file = path.join(dir, f);
+        try {
+          const st = fs.statSync(file);
+          const text = fs.readFileSync(file, 'utf8');
+          idx.files[file] = { mtime: st.mtimeMs, size: st.size, tokens: segTokens(text) };
+          segs += 1;
+        } catch {}
+      }
+    }
+  } catch {}
+  writeSegIndex(memoDir, idx);
+  const bytes = (() => { try { return fs.statSync(path.join(memoDir, SEG_INDEX_FILE)).size; } catch { return 0; } })();
+  return { ok: true, segments: segs, indexFiles: Object.keys(idx.files).length, indexBytes: bytes };
+}
+
+const MEMO_INDEX = {
+  name: 'memo_index',
+  description:
+    '归档段索引：status 看状态，rebuild 全量重建。memo_recall 靠它跳过不可能命中的段文件（不用每次把 1.7 MB 归档读一遍）；缺的条目会边查边补，所以平时不用手动跑。',
+  parameters: {
+    type: 'object',
+    properties: { action: { type: 'string', enum: ['status', 'rebuild'], description: 'status（默认）/ rebuild' } },
+    additionalProperties: false,
+  },
+  output: {
+    schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        ok: { type: 'boolean' },
+        action: { type: 'string' },
+        segments: { type: 'number' },
+        indexFiles: { type: 'number' },
+        indexBytes: { type: 'number' },
+        archiveBytes: { type: 'number' },
+      },
+    },
+    render: (_a, v) => [
+      {
+        type: 'text',
+        text: v?.ok
+          ? `段索引「${v.action}」：磁盘 ${v.segments} 段 / 索引 ${v.indexFiles} 条，索引 ${(v.indexBytes / 1024).toFixed(0)} KB，归档 ${(v.archiveBytes / 1024 / 1024).toFixed(1)} MB`
+          : '段索引操作失败',
+      },
+    ],
+  },
+  async execute(args) {
+    const action = String(args?.action || 'status') === 'rebuild' ? 'rebuild' : 'status';
+    const archiveDir = path.join(syncRefs.root, ARCHIVE_DIR);
+    const dirBytes = (() => {
+      let n = 0;
+      try {
+        for (const s8 of fs.readdirSync(archiveDir)) {
+          const dir = path.join(archiveDir, s8);
+          for (const f of fs.readdirSync(dir)) {
+            if (!/^\d{2}\.md$/.test(f)) continue;
+            try { n += fs.statSync(path.join(dir, f)).size; } catch {}
+          }
+        }
+      } catch {}
+      return n;
+    })();
+    const r = action === 'rebuild' ? rebuildSegIndex(syncRefs.memoDir, archiveDir) : (() => {
+      const idx = readSegIndex(syncRefs.memoDir);
+      const bytes = (() => { try { return fs.statSync(path.join(syncRefs.memoDir, SEG_INDEX_FILE)).size; } catch { return 0; } })();
+      return { ok: true, segments: 0, indexFiles: Object.keys(idx.files).length, indexBytes: bytes };
+    })();
+    return { ...r, action, archiveBytes: dirBytes };
   },
 };
 
@@ -5172,6 +5322,7 @@ export function apply(ctx, config = {}) {
     sctx.tools.register(MEMO_BOARD);
     sctx.tools.register(MEMO_PICK);
     sctx.tools.register(MEMO_WEIGHTS);
+    sctx.tools.register(MEMO_INDEX);
   });
 }
 

@@ -284,5 +284,38 @@ if (health.status === 0 && String(health.stdout).trim() === '200') {
   fs2.rmSync(dir, { recursive: true, force: true });
 }
 
+// 9) 归档段索引：词元 + 跳过不命中的段（v2.70）
+{
+  const fs2 = await import('node:fs');
+  const os2 = await import('node:os');
+  const path2 = await import('node:path');
+  const { segTokens, rebuildSegIndex, recallByCue } = await import('../index.js');
+
+  const t = segTokens('Vector-memory 索引丢了 conversationKey 字段，哔哩哔哩。');
+  check('segidx: 收中文单字', t.includes('索') && t.includes('哔'), JSON.stringify(t.slice(0, 8)));
+  check('segidx: 收英文词并小写', t.includes('vector-memory') && t.includes('conversationkey'), JSON.stringify(t.slice(-4)));
+  check('segidx: 不收标点空白', !t.includes('。') && !t.includes(' '), '');
+
+  const root = fs2.mkdtempSync(path2.join(os2.tmpdir(), 'memo-segidx-'));
+  const memoDir = path2.join(root, '备忘录');
+  const archiveDir = path2.join(root, '.memo-archive');
+  const s8 = path2.join(archiveDir, 'abc12345');
+  fs2.mkdirSync(memoDir, { recursive: true });
+  fs2.mkdirSync(s8, { recursive: true });
+  fs2.writeFileSync(path2.join(s8, '01.md'), '## #1 用户\n\nvector-memory 索引丢了 conversationKey 字段\n', 'utf8');
+  fs2.writeFileSync(path2.join(s8, '02.md'), '## #1 用户\n\n哔哩哔哩第二期分镜还没画完\n', 'utf8');
+
+  const rb = rebuildSegIndex(memoDir, archiveDir);
+  check('segidx: 重建数到 2 段', rb.segments === 2 && rb.indexFiles === 2, JSON.stringify(rb));
+
+  const r1 = await recallByCue({ memoDir, archiveDir, cue: 'conversationKey' });
+  check('segidx: 命中正确的段', r1.archive.length === 1 && /conversationKey/.test(JSON.stringify(r1.archive)), JSON.stringify(r1.archive).slice(0, 120));
+
+  const r2 = await recallByCue({ memoDir, archiveDir, cue: 'conversationKey', includeRecent: true });
+  check('segidx: 第二次跳过不相干的段', (r2.coverage?.archiveSkippedByIndex || 0) >= 1, JSON.stringify(r2.coverage));
+
+  fs2.rmSync(root, { recursive: true, force: true });
+}
+
 console.log(failed === 0 ? '\nALL PASS' : '\nFAILED ' + failed);
 process.exit(failed === 0 ? 0 : 1);
