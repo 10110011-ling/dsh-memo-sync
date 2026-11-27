@@ -61,7 +61,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.69.3+hook-probe';
+const BUILD = '2.69.4+presence-fix';
 
 export const inject = ['tools'];
 
@@ -516,9 +516,14 @@ function readPresence(memoDir) {
 }
 
 /** 记一次在场；20 秒节流，避免每条消息都写盘。 */
+/** 会话 id 去掉 `session-` 前缀再取 8 位；否则所有会话都会缩成同一个 "session-"。 */
+function presenceKey(sessionId) {
+  return String(sessionId || '').replace(/^session-/, '').slice(0, 8);
+}
+
 export function recordPresence(memoDir, sessionId, text, { topic = '' } = {}) {
-  const sid = String(sessionId || '').slice(0, 8);
-  if (!sid || !memoDir) return false;
+  const sid = presenceKey(sessionId);
+  if (sid.length < 4 || !memoDir) return false;
   const now = Date.now();
   if (now - presenceLastWrite < 20_000) return false;
   presenceLastWrite = now;
@@ -2806,13 +2811,20 @@ function probeExecShape(exec) {
   if (execShapeLogged) return;
   execShapeLogged = true;
   try {
-    note('exec-shape keys=' + Object.keys(exec || {}).join(',') + ' sessionId=' + String(exec?.sessionId ?? '') + ' agent=' + String(exec?.agent?.id ?? '') + ' name=' + String(exec?.name ?? ''));
+    note('exec-shape keys=' + Object.keys(exec || {}).join(',') + ' sessionId=' + sessionIdOfExec(exec) + ' name=' + String(exec?.name ?? ''));
   } catch {}
+}
+
+/** 从 exec 里取会话 id：DSH 0.2.2 起 exec.agent 就是会话 id 字符串（0.2.1 是对象）。 */
+export function sessionIdOfExec(exec) {
+  const a = exec?.agent;
+  const fromAgent = typeof a === 'string' ? a : (a && typeof a === 'object' ? a.id : '');
+  return String(exec?.sessionId || fromAgent || exec?.session?.id || '');
 }
 
 function recordTouchesFromExec(exec) {
   if (!exec) return;
-  const sessionId = String(exec.sessionId ?? exec?.agent?.id ?? exec?.session?.id ?? '');
+  const sessionId = sessionIdOfExec(exec);
   if (!sessionId) return;
   const payloads = [exec.args, exec.arguments, exec.input, exec.parameters].filter((x) => x && typeof x === 'object');
   const keys = /^(file_path|filePath|path|file|target|cwd|workdir)$/;
@@ -4920,7 +4932,7 @@ export function apply(ctx, config = {}) {
         } catch {}
         try {
           // 兜底心跳：会话事件不触发时，至少靠工具调用更新在场表（话题用工具名代替）
-          const sid = String(exec?.sessionId ?? exec?.agent?.id ?? exec?.session?.id ?? '');
+          const sid = sessionIdOfExec(exec);
           if (sid) recordPresence(syncRefs.memoDir, sid, '', { topic: exec?.name ? '跑 ' + exec.name : '' });
         } catch {}
         try {
