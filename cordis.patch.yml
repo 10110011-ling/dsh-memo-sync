@@ -11,3 +11,7 @@
         autoDigestMode: 'archive'      # archive = 会话归档时；idle = 闲置兜底
         autoDigestPollMs: 30000        # 归档列表轮询间隔
         autoDigestMinMessages: 4       # 少于此条数不总结
+        # 摘要单独用哪个模型（v2.73）：两个都填才生效，不填就跟主对话模型走。
+        # 想省钱 / 离线：填本地的 ollama，例如 provider: ollama，model: qwen2.5:14b
+        # digestProvider: ''
+        # digestModel: ''

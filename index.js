@@ -61,7 +61,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.72.0+schema-guard';
+const BUILD = '2.73.0+digest-model';
 
 export const inject = ['tools'];
 
@@ -3886,6 +3886,21 @@ const DIGEST_SYSTEM = [
 /** 模型输出被上限截断时可能出现的 finish 原因（不同 provider 叫法不一，全收）。 */
 const TRUNCATED_FINISH_KINDS = new Set(["length", "max-tokens", "max_tokens", "token-limit", "truncated"]);
 
+/**
+ * 摘要用哪个模型（v2.73）：显式 opts > 插件配置 digestProvider/digestModel > DSH 默认模型。
+ * 两个都给了才算数——只写一半忽略，避免出现「provider 有、model 空」的半吊子配置。
+ * 默认不配 (= 空) 时行为和以前完全一样，跟着主模型走。
+ */
+export function resolveDigestModel(digestCfg, sel, opts) {
+  const optProvider = String(opts?.provider || '').trim();
+  const optModel = String(opts?.model || '').trim();
+  if (optProvider && optModel) return { provider: optProvider, model: optModel, source: 'opts' };
+  const cfgProvider = String(digestCfg?.provider || '').trim();
+  const cfgModel = String(digestCfg?.model || '').trim();
+  if (cfgProvider && cfgModel) return { provider: cfgProvider, model: cfgModel, source: 'config' };
+  return { provider: String(sel?.provider || '').trim(), model: String(sel?.model || '').trim(), source: 'default' };
+}
+
 async function summarize(ctx, text, opts = {}) {
   if (!ctx || typeof ctx.get !== "function") {
     throw new Error("插件上下文不可用，无法调用模型（请直接把 summary 传进来）");
@@ -3896,9 +3911,20 @@ async function summarize(ctx, text, opts = {}) {
   try {
     sel = ctx.get("agentDefaultModel")?.currentSelection?.() ?? null;
   } catch {}
-  const provider = String(sel?.provider || "").trim();
-  const model = String(sel?.model || "").trim();
-  if (!provider || !model) throw new Error("读不到默认模型（设置 → 模型）");
+  const picked = resolveDigestModel(
+    { provider: syncRefs.digestProvider, model: syncRefs.digestModel },
+    sel,
+    opts,
+  );
+  const provider = picked.provider;
+  const model = picked.model;
+  if (!provider || !model) {
+    throw new Error(
+      picked.source === 'config'
+        ? "摘要模型配置为空（digestProvider/digestModel 需要同时填写）"
+        : "读不到默认模型（设置 → 模型）",
+    );
+  }
 
   // 700 token 装不下 6 条中文要点（实测被截断在半句），默认给足；调用方可覆盖。
   // 思考型模型的 reasoning 会吃掉大量预算（实测 18000 字一段要 ~4000 才对得起正文），
@@ -5085,6 +5111,12 @@ export function apply(ctx, config = {}) {
   syncRefs.presenceTopics = config?.presenceTopics !== false;
   syncRefs.root = path.dirname(memoPath);
   syncRefs.seenPath = String(config?.autoDigestSeenPath ?? "");
+  // 摘要单独用哪个模型：两个都填才生效；不填就跟主模型走（旧行为）
+  syncRefs.digestProvider = String(config?.digestProvider ?? "").trim();
+  syncRefs.digestModel = String(config?.digestModel ?? "").trim();
+  if (syncRefs.digestProvider && syncRefs.digestModel) {
+    note('digest-model provider=' + syncRefs.digestProvider + ' model=' + syncRefs.digestModel + '（摘要单独用这个，省钱/离线）');
+  }
   currentCtx = ctx;
 
   // ---- 会话冷备份（归档后把原始日志原样复制到本地；不注入、不召回）----

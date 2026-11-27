@@ -360,5 +360,26 @@ if (health.status === 0 && String(health.stdout).trim() === '200') {
   check('guard: 15 个工具都声明了 output.schema', MEMO_TOOLS.length === 15 && MEMO_TOOLS.every((t) => t.output && t.output.schema), 'tools=' + MEMO_TOOLS.length);
 }
 
+// 11) 摘要模型解析：显式 > 配置 > 主模型（v2.73）
+{
+  const { resolveDigestModel } = await import('../index.js');
+  const sel = { provider: 'deepseek', model: 'deepseek-chat' };
+
+  const a = resolveDigestModel({ provider: 'ollama', model: 'qwen2.5:14b' }, sel, {});
+  check('digest-model: 配置两个都填 → 用配置', a.provider === 'ollama' && a.model === 'qwen2.5:14b' && a.source === 'config', JSON.stringify(a));
+
+  const b = resolveDigestModel({ provider: 'ollama', model: '' }, sel, {});
+  check('digest-model: 只填一半 → 忽略，跟主模型', b.provider === 'deepseek' && b.source === 'default', JSON.stringify(b));
+
+  const c = resolveDigestModel({ provider: 'ollama', model: 'qwen2.5:14b' }, sel, { provider: 'x', model: 'y' });
+  check('digest-model: 显式参数优先于配置', c.provider === 'x' && c.source === 'opts', JSON.stringify(c));
+
+  const d = resolveDigestModel({}, sel, {});
+  check('digest-model: 不配 → 主模型（旧行为）', d.provider === 'deepseek' && d.model === 'deepseek-chat' && d.source === 'default', JSON.stringify(d));
+
+  const e = resolveDigestModel({ provider: '  ', model: '  ' }, null, {});
+  check('digest-model: 空白配置当没配；读不到主模型时返回空', e.provider === '' && e.model === '', JSON.stringify(e));
+}
+
 console.log(failed === 0 ? '\nALL PASS' : '\nFAILED ' + failed);
 process.exit(failed === 0 ? 0 : 1);
