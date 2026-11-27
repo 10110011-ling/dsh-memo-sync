@@ -61,7 +61,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.69.2+log-isolation';
+const BUILD = '2.69.3+hook-probe';
 
 export const inject = ['tools'];
 
@@ -2800,9 +2800,19 @@ export function pruneTouch(memoDir, maxAgeMs = 7 * 86400000) {
   return removed;
 }
 
+/** 一次性诊断：钩子到底有没有被调用、exec 里有什么（v2.69.3）。 */
+let execShapeLogged = false;
+function probeExecShape(exec) {
+  if (execShapeLogged) return;
+  execShapeLogged = true;
+  try {
+    note('exec-shape keys=' + Object.keys(exec || {}).join(',') + ' sessionId=' + String(exec?.sessionId ?? '') + ' agent=' + String(exec?.agent?.id ?? '') + ' name=' + String(exec?.name ?? ''));
+  } catch {}
+}
+
 function recordTouchesFromExec(exec) {
   if (!exec) return;
-  const sessionId = String(exec.sessionId ?? exec?.agent?.id ?? '');
+  const sessionId = String(exec.sessionId ?? exec?.agent?.id ?? exec?.session?.id ?? '');
   if (!sessionId) return;
   const payloads = [exec.args, exec.arguments, exec.input, exec.parameters].filter((x) => x && typeof x === 'object');
   const keys = /^(file_path|filePath|path|file|target|cwd|workdir)$/;
@@ -4903,7 +4913,15 @@ export function apply(ctx, config = {}) {
       ctx.on('tools/pre-execute', (exec, ...rest) => {
         const downstream = typeof rest[rest.length - 1] === 'function' ? rest[rest.length - 1] : null;
         try {
+          probeExecShape(exec);
+        } catch {}
+        try {
           recordTouchesFromExec(exec);
+        } catch {}
+        try {
+          // 兜底心跳：会话事件不触发时，至少靠工具调用更新在场表（话题用工具名代替）
+          const sid = String(exec?.sessionId ?? exec?.agent?.id ?? exec?.session?.id ?? '');
+          if (sid) recordPresence(syncRefs.memoDir, sid, '', { topic: exec?.name ? '跑 ' + exec.name : '' });
         } catch {}
         try {
           scheduleMaintain();
@@ -5059,6 +5077,10 @@ export function apply(ctx, config = {}) {
           const id = String(session?.id || "");
           if (!id) return;
           const role = messageRoleOf(type);
+          if (role && !globalThis.__memoRoleLogged) {
+            globalThis.__memoRoleLogged = true;
+            try { note('event-shape type=' + type + ' role=' + role + ' id=' + id); } catch {}
+          }
           if (role) {
             for (const text of extractText(event?.data)) {
               rememberEvent(id, role, text);
