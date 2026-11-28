@@ -5,7 +5,9 @@
   "type": "module",
   "license": "MIT",
   "scripts": {
-    "test": "node test/selfcheck.mjs"
+    "test": "node test/selfcheck.mjs",
+    "index": "node scripts/gen-index.mjs",
+    "prepublishOnly": "node scripts/gen-index.mjs"
   },
   "author": "10110011-limg",
   "repository": {
@@ -64,6 +66,8 @@
     "icon.svg",
     "icon.png",
     "LICENSE",
-    "README.md"
+    "README.md",
+    "index.json",
+    "scripts"
   ]
 }
