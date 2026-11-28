@@ -1,0 +1,35 @@
+{
+  "format": 1,
+  "title": {
+    "en": "10110011-ling plugins",
+    "zh": "10110011-ling 的插件"
+  },
+  "plugins": [
+    {
+      "name": "dsh-memo-sync",
+      "title": "记忆（memo-sync）",
+      "description": "目录式长期记忆：一条记忆一个 markdown 文件，只把分层目录注入 AGENTS.md；带原话归档、按线索召回、跨会话在场与 3D 星图。默认不调用模型。",
+      "icon": "https://raw.githubusercontent.com/10110011-ling/dsh-memo-sync/main/icon.png",
+      "author": "10110011-ling",
+      "homepage": "https://github.com/10110011-ling/dsh-memo-sync#readme",
+      "repository": {
+        "url": "https://github.com/10110011-ling/dsh-memo-sync"
+      },
+      "keywords": [
+        "memory",
+        "memo",
+        "context",
+        "archive"
+      ],
+      "versions": [
+        {
+          "version": "2.74.6",
+          "publishTimestamp": 1795845672,
+          "source": {
+            "type": "npm"
+          }
+        }
+      ]
+    }
+  ]
+}
