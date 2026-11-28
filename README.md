@@ -15,16 +15,14 @@
 
 ## 安装
 
-从 npm 装（发包后可用）：
-
 ```sh
 dsh plugin --profile web add dsh-memo-sync
 ```
 
-**暂时也可以直接从 GitHub 装**（不依赖 npm，按 tag 锁版本）：
+也可以用 git 源装（不经过 npm，按 tag 锁版本）：
 
 ```sh
-dsh plugin --profile web add github:10110011-ling/dsh-memo-sync#v2.74.4
+dsh plugin --profile web add github:10110011-ling/dsh-memo-sync#v2.74.6
 ```
 
 > `dsh plugin` 本质是把参数转发给 profile 里的 pnpm，所以 npm 包名、git 地址、本地 tarball 都能装。
