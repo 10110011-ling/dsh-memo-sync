@@ -1,13 +1,13 @@
 {
   "name": "dsh-memo-sync",
-  "version": "2.74.5",
+  "version": "2.74.6",
   "private": false,
   "type": "module",
   "license": "MIT",
   "scripts": {
     "test": "node test/selfcheck.mjs"
   },
-  "author": "10110011-ling",
+  "author": "10110011-limg",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/10110011-ling/dsh-memo-sync.git"
