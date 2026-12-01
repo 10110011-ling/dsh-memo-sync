@@ -481,6 +481,15 @@ if (health.status === 0 && String(health.stdout).trim() === '200') {
   fs2.rmSync(dir, { recursive: true, force: true });
 }
 
+// 14b) BUILD 字符串不能和 package.json 版本脱节（v2.76.8）
+{
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+  const m = src.match(/const BUILD = '([^']+)'/);
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  check('BUILD: 与 package.json 版本一致', Boolean(m) && m[1].startsWith(pkg.version), m ? m[1] + ' vs ' + pkg.version : 'BUILD 未找到');
+}
+
 // 15) 模型路由决策（v2.76）
 {
   const { decideRoute, sessionAudience, probeLocalModel, parseModelList } = await import('../index.js');
