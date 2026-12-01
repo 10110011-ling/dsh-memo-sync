@@ -37,6 +37,13 @@
         # digestProvider: ollama       # 想省钱/离线就指向本地
         # digestModel: qwen2.5:7b
 
+        # ── 本地/在线自动切换（v2.76，留空=旧行为）────────
+        # modelRoute: 'auto'           # auto=本地可用走本地；local=只用本地；cloud=只走在线
+        # localProbeUrl: 'http://127.0.0.1:11434'
+        # localProvider: ollama        # 默认沿用 digestProvider
+        # localModel: qwen2.5:7b-instruct  # 默认沿用 digestModel
+        # 硬规则：audience=group（群聊/多人）的内容永不出本机，本地不可用就跳过
+
         # ── 隐私口径（接群聊/多人频道之前必看）─────────────
         # privacyMode: 'arg'           # arg=按调用方声明（旧行为）；host=按会话强制
         # ownerSessions: ''            # host 模式的主人会话 id（逗号分隔或数组）

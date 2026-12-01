@@ -280,6 +280,9 @@ AGENTS.md 每个会话都注入，写坏了代价最高，所以同步不再「�
 | `autoDigest` | `false` | 自动归纳（唯一会调模型的开关） |
 | `autoDigestMode` | `archive` | `archive`=会话归档时；`idle`=闲置兜底 |
 | `digestProvider` / `digestModel` | 空 | 摘要单独用哪个模型（两个都填才生效，v2.73） |
+| `modelRoute` | 空 | 本地/在线自动切换：`auto` / `local` / `cloud`；空=旧行为（v2.76） |
+| `localProbeUrl` | `http://127.0.0.1:11434` | 本地模型探活地址（ollama `/api/tags`） |
+| `localProvider` / `localModel` | 空 | 本地模型；默认沿用 `digestProvider` / `digestModel` |
 | `privacyMode` | `arg` | `host` 才按会话强制私密（接群聊/多人频道前必看） |
 | `presenceTopics` | `true` | 在场表是否写「在干什么」 |
 | `backup` | `false` | 归档后原样冷备份会话日志 |
@@ -395,6 +398,28 @@ digestModel: qwen2.5:14b      # 例如本地 14B
 - 代价：本地小模型出纪要质量弱于云端，长会话（十几万字符）在 CPU 上要几十秒到几分钟；**原话导出排在调模型之前**，模型慢/挂了也不丢原文
 
 > 判断依据：摘要是后台批处理，天然适合便宜/本地模型；主对话需要质量，维持云端。
+
+### 本地 / 在线自动切换（v2.76）
+
+摘要模型可以按环境自动切，不必手工改配置：
+
+```yaml
+modelRoute: auto                 # 留空=不启用（旧行为）；auto | local | cloud
+localProbeUrl: 'http://127.0.0.1:11434'   # 探 ollama /api/tags，1.5s 超时
+localProvider: ollama            # 默认沿用 digestProvider
+localModel: qwen2.5:7b-instruct  # 默认沿用 digestModel
+```
+
+| 情况 | `auto` | `local` | `cloud` |
+| --- | --- | --- | --- |
+| 本地可用 | 走本地 | 走本地 | 走在线 |
+| 本地挂了 · `audience=owner` | 降级在线 | 拦截（不降级） | 走在线 |
+| 本地挂了 · `audience=group` | 拦截 | 拦截 | 拦截 |
+
+- **群聊/多人内容永远不出本机**：`audience=group` 或不带 owner 声明的会话只走本地，本地不可用就跳过，不回退在线；这条硬规则不受 `modelRoute` 影响。
+- 本地调用中途失败（连接错误/超时/空返回）时，**owner 内容**会降级在线一次并记 `route-fallback`；group 内容不降级。
+- 探活只读 `/api/tags`，不跑真实生成；每次决策打一行 `route route=… audience=… provider=… model=…`，拦截时打 `route-blocked reason=…`。
+- 改 `modelRoute` 不用重启：设置 → 插件里停用再启用即可（会重新执行 `apply`）。
 
 ## 原文归档（v2.3）
 

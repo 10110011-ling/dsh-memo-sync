@@ -63,7 +63,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.75.1+memo-dedupe';
+const BUILD = '2.76.0+model-route';
 
 export const inject = ['tools'];
 
@@ -4081,6 +4081,83 @@ export function resolveDigestModel(digestCfg, sel, opts) {
   return { provider: String(sel?.provider || '').trim(), model: String(sel?.model || '').trim(), source: 'default' };
 }
 
+// ---------------------------------------------------------------- 模型路由（v2.76）
+/**
+ * 本地模型 / 在线 API 自由切换。只属于本插件，不知道谁在调用（QQ 那层只是传 audience 的客户端）。
+ * 硬规则先于配置：audience=group（别人说的话）永远不发给在线 API。
+ * 配置：
+ *   modelRoute: ''（默认，保持旧行为：静态 digestProvider/digestModel）
+ *             | 'auto'  本地可用走本地；本地挂了只有 owner 才降级到在线
+ *             | 'local' 只用本地，本地挂了就 blocked，不降级
+ *             | 'cloud' 只走在线，group 内容 blocked
+ *   localProbeUrl  默认 http://127.0.0.1:11434（探 ollama /api/tags）
+ *   localProvider / localModel  本地模型；默认沿用 digestProvider / digestModel
+ * shortcut: 只用 /api/tags 探活（1.5s），不跑真实生成；切 modelRoute 要重启 DSH（注册时读一次）。
+ */
+const ROUTE = { mode: '', probeUrl: 'http://127.0.0.1:11434', localProvider: '', localModel: '' };
+const PROBE = { url: '', at: 0, ok: false, models: [] };
+
+/** 路由决策（纯函数，便于自检）：local / cloud / blocked。 */
+export function decideRoute({ mode, audience, localOk, hasLocalModel }) {
+  const aud = String(audience || 'owner').toLowerCase() === 'group' ? 'group' : 'owner';
+  const m = String(mode || '').toLowerCase();
+  if (!m) return { route: 'cloud', reason: 'route-off' };
+  const local = Boolean(localOk && hasLocalModel);
+  if (m === 'local') return local ? { route: 'local' } : { route: 'blocked', reason: 'local-down' };
+  if (m === 'cloud') {
+    return aud === 'owner' ? { route: 'cloud' } : { route: 'blocked', reason: 'group-content-local-only' };
+  }
+  if (local) return { route: 'local' };
+  return aud === 'owner' ? { route: 'cloud', reason: 'local-down' } : { route: 'blocked', reason: 'local-down-group-content' };
+}
+
+/** 探本地模型：/api/tags 成功且有模型才算可用；成功缓存 30s、失败 10s。 */
+export async function probeLocalModel({ url = ROUTE.probeUrl, timeoutMs = 1500 } = {}) {
+  const now = Date.now();
+  const base = String(url || '').replace(/\/+$/, '');
+  const ttl = PROBE.ok ? 30_000 : 10_000;
+  if (PROBE.url === base && now - PROBE.at < ttl) return { ok: PROBE.ok, models: PROBE.models, cached: true };
+  let models = [];
+  let ok = false;
+  try {
+    const res = await fetch(base + '/api/tags', { signal: AbortSignal.timeout(timeoutMs) });
+    if (res.ok) {
+      const data = await res.json();
+      models = (data?.models || []).map((m) => String(m?.name || '')).filter(Boolean);
+      ok = models.length > 0;
+    }
+  } catch {}
+  PROBE.url = base; PROBE.at = now; PROBE.ok = ok; PROBE.models = models;
+  return { ok, models, cached: false };
+}
+
+/** 会话归属：host 模式按 ownerSessions 判，arg 模式本机单用户一律 owner。 */
+export function sessionAudience(sessionId, cfg = PRIVACY) {
+  if (String(cfg.mode || 'arg').toLowerCase() !== 'host') return 'owner';
+  const sid = String(sessionId || '');
+  const owners = (Array.isArray(cfg.ownerSessions) ? cfg.ownerSessions : String(cfg.ownerSessions ?? '').split(/[,\s]+/)).map(String).filter(Boolean);
+  if (!sid) return String(cfg.defaultAudience || 'group').toLowerCase() === 'owner' ? 'owner' : 'group';
+  return owners.some((p) => sid.startsWith(p)) ? 'owner' : 'group';
+}
+
+/** 把一次 llm.stream 读干：返回正文与 finish 原因；流里报错直接抛。 */
+async function drainStream(llm, args) {
+  let out = "";
+  let finishKind = "";
+  const stream = llm.stream(args);
+  for await (const chunk of stream) {
+    if (!chunk) continue;
+    if (chunk.type === "text-delta" && chunk.text) out += chunk.text;
+    if (chunk.type === "finish") {
+      finishKind = String(chunk.reason?.kind || finishKind || "");
+      if (chunk.reason?.kind === "error") {
+        throw new Error(chunk.reason?.failure?.message || "模型调用失败");
+      }
+    }
+  }
+  return { out, finishKind };
+}
+
 async function summarize(ctx, text, opts = {}) {
   if (!ctx || typeof ctx.get !== "function") {
     throw new Error("插件上下文不可用，无法调用模型（请直接把 summary 传进来）");
@@ -4096,8 +4173,32 @@ async function summarize(ctx, text, opts = {}) {
     sel,
     opts,
   );
-  const provider = picked.provider;
-  const model = picked.model;
+  let provider = picked.provider;
+  let model = picked.model;
+  let routeMode = '';
+  if (ROUTE.mode) {
+    const audience = String(opts?.audience || 'owner').toLowerCase() === 'group' ? 'group' : 'owner';
+    let probe = { ok: false, models: [] };
+    try { probe = await probeLocalModel(); } catch {}
+    const localModel = ROUTE.localModel || picked.model || '';
+    const hasLocalModel = Boolean(localModel) && probe.models.includes(localModel);
+    const decision = decideRoute({ mode: ROUTE.mode, audience, localOk: probe.ok, hasLocalModel });
+    if (decision.route === 'blocked') {
+      note(`route-blocked reason=${decision.reason} audience=${audience} probe=${probe.ok} localModel=${localModel || '（未配置）'}`);
+      throw new Error(`模型路由拦截：${decision.reason}`);
+    }
+    if (decision.route === 'local') {
+      provider = ROUTE.localProvider || picked.provider;
+      model = localModel;
+      routeMode = 'local';
+    } else {
+      const cp = String(sel?.provider || '');
+      const cm = String(sel?.model || '');
+      if (!cp || !cm) throw new Error('在线路由需要 DSH 默认模型（设置 → 模型）');
+      provider = cp; model = cm; routeMode = 'cloud';
+    }
+    note(`route route=${routeMode} audience=${audience} provider=${provider} model=${model} reason=${decision.reason || 'ok'}`);
+  }
   if (!provider || !model) {
     throw new Error(
       picked.source === 'config'
@@ -4127,26 +4228,28 @@ async function summarize(ctx, text, opts = {}) {
         ? text
         : `${text}\n\n【提醒】上一次输出无效（不是纪要格式）。只输出【重要】/【未完成】/【无关】三段纯文本，禁止续写对话、禁止输出任何标签或命令。`;
 
-    let out = "";
-    let finishKind = "";
-    const stream = llm.stream({
+    const args = {
       provider,
       model,
       system,
       messages: [{ role: "user", content: [{ type: "text", text: input }] }],
       maxTokens: budgetTokens,
       temperature: formatFails === 0 ? 0.2 : 0.4,
-    });
-    for await (const chunk of stream) {
-      if (!chunk) continue;
-      if (chunk.type === "text-delta" && chunk.text) out += chunk.text;
-      if (chunk.type === "finish") {
-        finishKind = String(chunk.reason?.kind || finishKind || "");
-        if (chunk.reason?.kind === "error") {
-          throw new Error(chunk.reason?.failure?.message || "模型调用失败");
-        }
-      }
+    };
+    let drained;
+    try {
+      drained = await drainStream(llm, args);
+    } catch (error) {
+      // 本地模型中途出错 → owner 内容允许降级在线一次；group 内容不降级（硬规则）。
+      const audience = String(opts?.audience || 'owner').toLowerCase() === 'group' ? 'group' : 'owner';
+      const canFallback = routeMode === 'local' && audience === 'owner' && sel?.provider && sel?.model;
+      if (!canFallback) throw error;
+      note(`route-fallback from=local reason=${String(error?.message ?? error).slice(0, 80)}`);
+      provider = String(sel.provider); model = String(sel.model); routeMode = 'cloud';
+      drained = await drainStream(llm, { ...args, provider, model });
     }
+    const out = drained.out;
+    const finishKind = drained.finishKind;
 
     let summary = sanitizeSummary(out);
     const requireImportant = opts?.requireImportant !== false;
@@ -4205,14 +4308,14 @@ export function splitDigestText(text, chunkChars = 18000, maxChunks = 8) {
  * 18k 字一块对思考型模型太肥——reasoning 长度跟着输入走，切小之后 4000 就够。
  * shortcut: 只降一级（再失败就整段失败），免得在长会话上滚雪球式烧调用。
  */
-async function summarizeChunk(ctx, text, depth = 0) {
-  const part = await summarize(ctx, text, { system: CHUNK_SYSTEM, maxTokens: 4000, attempts: 2, requireImportant: false });
+async function summarizeChunk(ctx, text, depth = 0, opts = {}) {
+  const part = await summarize(ctx, text, { system: CHUNK_SYSTEM, maxTokens: 4000, attempts: 2, requireImportant: false, audience: opts.audience });
   if (part) return part;
   if (depth >= 1 || text.length < 4000) return "";
   const half = Math.ceil(text.length / 2);
   note(`digest-split depth=${depth + 1} in=${text.length}`);
-  const a = await summarizeChunk(ctx, text.slice(0, half), depth + 1);
-  const b = await summarizeChunk(ctx, text.slice(half), depth + 1);
+  const a = await summarizeChunk(ctx, text.slice(0, half), depth + 1, opts);
+  const b = await summarizeChunk(ctx, text.slice(half), depth + 1, opts);
   if (!a || !b) return "";
   return a + "\n" + b;
 }
@@ -4226,19 +4329,20 @@ export async function digestText(ctx, text, opts = {}) {
   const maxChars = Number(opts.maxChars) > 0 ? Number(opts.maxChars) : 20000;
   const chunkChars = Number(opts.chunkChars) > 0 ? Number(opts.chunkChars) : 18000;
   const maxChunks = Number(opts.maxChunks) > 0 ? Number(opts.maxChunks) : 8;
-  if (s.length <= maxChars) return { text: await summarize(ctx, s), chunks: 1 };
+  const audience = opts?.audience;
+  if (s.length <= maxChars) return { text: await summarize(ctx, s, { audience }), chunks: 1 };
   const chunks = splitDigestText(s, chunkChars, maxChunks);
-  if (chunks.length <= 1) return { text: await summarize(ctx, s), chunks: 1 };
+  if (chunks.length <= 1) return { text: await summarize(ctx, s, { audience }), chunks: 1 };
   note(`digest-chunked chars=${s.length} chunks=${chunks.length} chunkChars=${chunks[0].length}`);
   const parts = [];
   for (let i = 0; i < chunks.length; i += 1) {
-    const part = await summarizeChunk(ctx, chunks[i]);
+    const part = await summarizeChunk(ctx, chunks[i], 0, opts);
     if (!part) throw new Error(`长会话第 ${i + 1}/${chunks.length} 段归纳失败`);
     parts.push(part);
     note(`digest-chunk ${i + 1}/${chunks.length} in=${chunks[i].length} out=${part.length}`);
   }
   const merged = parts.map((p, i) => `【第${i + 1}/${chunks.length}段】\n${p}`).join("\n\n");
-  return { text: await summarize(ctx, merged), chunks: chunks.length };
+  return { text: await summarize(ctx, merged, { audience }), chunks: chunks.length };
 }
 
 /** 丢掉整行看起来像工具调用 / 标签标记的内容（模型偶尔会续写记录里的标记）。 */
@@ -4659,7 +4763,7 @@ const MEMO_DIGEST = {
       }
       if (!source.text || source.count <= 0) throw new Error("这个会话没有可归纳的消息（缓冲区和会话日志都是空的）");
       count = source.count;
-      const digested = await digestText(currentCtx, source.text, autoCfg);
+      const digested = await digestText(currentCtx, source.text, { ...autoCfg, audience: sessionAudience(sessionId) });
       summary = digested.text;
       if (!summary) throw new Error("模型没有返回内容");
       mode = (fromLog ? "auto · 补记" : "auto") + (digested.chunks > 1 ? ` · ${digested.chunks} 段合并` : "");
@@ -5294,6 +5398,13 @@ export function apply(ctx, config = {}) {
   // 摘要单独用哪个模型：两个都填才生效；不填就跟主模型走（旧行为）
   syncRefs.digestProvider = String(config?.digestProvider ?? "").trim();
   syncRefs.digestModel = String(config?.digestModel ?? "").trim();
+  // 模型路由（v2.76）：mode 空 = 不启用，行为与旧版一致
+  const routeRaw = String(config?.modelRoute ?? "").toLowerCase().trim();
+  ROUTE.mode = ['auto', 'local', 'cloud'].includes(routeRaw) ? routeRaw : '';
+  ROUTE.probeUrl = String(config?.localProbeUrl ?? 'http://127.0.0.1:11434').trim() || 'http://127.0.0.1:11434';
+  ROUTE.localProvider = String(config?.localProvider ?? '').trim() || syncRefs.digestProvider || 'ollama';
+  ROUTE.localModel = String(config?.localModel ?? '').trim() || syncRefs.digestModel;
+  if (ROUTE.mode) note(`model-route mode=${ROUTE.mode} probe=${ROUTE.probeUrl} local=${ROUTE.localProvider}/${ROUTE.localModel || '（未配置）'}`);
   if (syncRefs.digestProvider && syncRefs.digestModel) {
     note('digest-model provider=' + syncRefs.digestProvider + ' model=' + syncRefs.digestModel + '（摘要单独用这个，省钱/离线）');
   }

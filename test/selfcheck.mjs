@@ -481,5 +481,26 @@ if (health.status === 0 && String(health.stdout).trim() === '200') {
   fs2.rmSync(dir, { recursive: true, force: true });
 }
 
+// 15) 模型路由决策（v2.76）
+{
+  const { decideRoute, sessionAudience, probeLocalModel } = await import('../index.js');
+  const r = (o) => decideRoute(o).route;
+  check('route: auto 本地可用走本地', r({ mode: 'auto', audience: 'owner', localOk: true, hasLocalModel: true }) === 'local');
+  check('route: auto 本地挂了 owner 降级在线', r({ mode: 'auto', audience: 'owner', localOk: false, hasLocalModel: false }) === 'cloud');
+  check('route: auto 本地挂了 group 拦截', r({ mode: 'auto', audience: 'group', localOk: false, hasLocalModel: false }) === 'blocked');
+  check('route: auto 探到服务但没这个模型', r({ mode: 'auto', audience: 'owner', localOk: true, hasLocalModel: false }) === 'cloud');
+  check('route: local 强制本地，挂了就拦', r({ mode: 'local', audience: 'owner', localOk: false, hasLocalModel: false }) === 'blocked');
+  check('route: cloud 只给 owner', r({ mode: 'cloud', audience: 'owner', localOk: false, hasLocalModel: false }) === 'cloud' && r({ mode: 'cloud', audience: 'group', localOk: true, hasLocalModel: true }) === 'blocked');
+  check('route: 没配 mode 保持旧行为', r({ mode: '', audience: 'group', localOk: true, hasLocalModel: true }) === 'cloud');
+
+  const host = { mode: 'host', ownerSessions: ['session-abc'], defaultAudience: 'group' };
+  const arg = { mode: 'arg', ownerSessions: [], defaultAudience: 'group' };
+  check('audience: host 命中白名单=owner', sessionAudience('session-abc-1', host) === 'owner');
+  check('audience: host 不在白名单=group', sessionAudience('session-zzz', host) === 'group');
+  check('audience: arg 模式一律 owner', sessionAudience('session-zzz', arg) === 'owner');
+  check('audience: 拿不到 id 按默认', sessionAudience('', host) === 'group');
+  check('route: 探针函数已导出', typeof probeLocalModel === 'function');
+}
+
 console.log(failed === 0 ? '\nALL PASS' : '\nFAILED ' + failed);
 process.exit(failed === 0 ? 0 : 1);
