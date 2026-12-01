@@ -4123,12 +4123,13 @@ export function resolveDigestModel(digestCfg, sel, opts) {
  *             | 'auto'  本地可用走本地；本地挂了只有 owner 才降级到在线
  *             | 'local' 只用本地，本地挂了就 blocked，不降级
  *             | 'cloud' 只走在线，group 内容 blocked
- *   localProbeUrl  默认 http://127.0.0.1:11434（探 ollama /api/tags）
+ *   localProbeMode ollama（默认，探 /api/tags）| openai（探 /v1/models，LM Studio / vLLM / llama.cpp 都行）
+ *   localProbeUrl  默认 http://127.0.0.1:11434；openai 模式填服务根地址（不带 /v1）
  *   localProvider / localModel  本地模型；默认沿用 digestProvider / digestModel
  * shortcut: 只用 /api/tags 探活（1.5s），不跑真实生成；切 modelRoute 要重启 DSH（注册时读一次）。
  */
-const ROUTE = { mode: '', probeUrl: 'http://127.0.0.1:11434', localProvider: '', localModel: '', timeoutMs: 120_000, cooldownMs: 300_000 };
-const PROBE = { url: '', at: 0, ok: false, models: [] };
+const ROUTE = { mode: '', probeMode: 'ollama', probeUrl: 'http://127.0.0.1:11434', localProvider: '', localModel: '', timeoutMs: 120_000, cooldownMs: 300_000 };
+const PROBE = { key: '', url: '', mode: '', at: 0, ok: false, models: [] };
 /** 本地模型卡死后的冷却：冷却期内 local 一律视为不可用（auto 下 owner 走在线、group 跳过）。 */
 const COOL = { until: 0, reason: '' };
 function localCooling(now = Date.now()) { return now < COOL.until; }
@@ -4152,23 +4153,35 @@ export function decideRoute({ mode, audience, localOk, hasLocalModel }) {
   return aud === 'owner' ? { route: 'cloud', reason: 'local-down' } : { route: 'blocked', reason: 'local-down-group-content' };
 }
 
-/** 探本地模型：/api/tags 成功且有模型才算可用；成功缓存 30s、失败 10s。 */
-export async function probeLocalModel({ url = ROUTE.probeUrl, timeoutMs = 1500 } = {}) {
+/** 探活返回的模型名列表：ollama 认 models[].name，OpenAI 兼容认 data[].id（纯函数，便于自检）。 */
+export function parseModelList(mode, data) {
+  const m = String(mode || 'ollama').toLowerCase() === 'openai' ? 'openai' : 'ollama';
+  const list = m === 'openai' ? (data?.data || []) : (data?.models || []);
+  return list.map((x) => String((m === 'openai' ? x?.id : x?.name) || '')).filter(Boolean);
+}
+
+/**
+ * 探本地模型：成功且有模型才算可用；成功缓存 30s、失败 10s。
+ * probeMode=ollama 探 /api/tags（默认）；=openai 探 /v1/models（LM Studio / vLLM / llama.cpp / ollama 的兼容口）。
+ * shortcut: 只读模型列表，不跑真实生成；缓存键含 url+mode，切配置不会吃旧结果。
+ */
+export async function probeLocalModel({ url = ROUTE.probeUrl, mode = ROUTE.probeMode, timeoutMs = 1500 } = {}) {
   const now = Date.now();
   const base = String(url || '').replace(/\/+$/, '');
+  const m = String(mode || 'ollama').toLowerCase() === 'openai' ? 'openai' : 'ollama';
+  const key = base + '|' + m;
   const ttl = PROBE.ok ? 30_000 : 10_000;
-  if (PROBE.url === base && now - PROBE.at < ttl) return { ok: PROBE.ok, models: PROBE.models, cached: true };
+  if (PROBE.key === key && now - PROBE.at < ttl) return { ok: PROBE.ok, models: PROBE.models, cached: true };
   let models = [];
   let ok = false;
   try {
-    const res = await fetch(base + '/api/tags', { signal: AbortSignal.timeout(timeoutMs) });
+    const res = await fetch(base + (m === 'openai' ? '/v1/models' : '/api/tags'), { signal: AbortSignal.timeout(timeoutMs) });
     if (res.ok) {
-      const data = await res.json();
-      models = (data?.models || []).map((m) => String(m?.name || '')).filter(Boolean);
+      models = parseModelList(m, await res.json());
       ok = models.length > 0;
     }
   } catch {}
-  PROBE.url = base; PROBE.at = now; PROBE.ok = ok; PROBE.models = models;
+  PROBE.key = key; PROBE.url = base; PROBE.mode = m; PROBE.at = now; PROBE.ok = ok; PROBE.models = models;
   return { ok, models, cached: false };
 }
 
@@ -5515,6 +5528,7 @@ export function apply(ctx, config = {}) {
   // 模型路由（v2.76）：mode 空 = 不启用，行为与旧版一致
   const routeRaw = String(config?.modelRoute ?? "").toLowerCase().trim();
   ROUTE.mode = ['auto', 'local', 'cloud'].includes(routeRaw) ? routeRaw : '';
+  ROUTE.probeMode = String(config?.localProbeMode ?? 'ollama').toLowerCase() === 'openai' ? 'openai' : 'ollama';
   ROUTE.probeUrl = String(config?.localProbeUrl ?? 'http://127.0.0.1:11434').trim() || 'http://127.0.0.1:11434';
   ROUTE.localProvider = String(config?.localProvider ?? '').trim() || syncRefs.digestProvider || 'ollama';
   ROUTE.localModel = String(config?.localModel ?? '').trim() || syncRefs.digestModel;

@@ -39,7 +39,8 @@
 
         # ── 本地/在线自动切换（v2.76，留空=旧行为）────────
         # modelRoute: 'auto'           # auto=本地可用走本地；local=只用本地；cloud=只走在线
-        # localProbeUrl: 'http://127.0.0.1:11434'
+        # localProbeMode: ollama（默认，探 /api/tags）| openai（探 /v1/models，LM Studio/vLLM/llama.cpp 等）
+        # localProbeUrl: 'http://127.0.0.1:11434'   # openai 模式填服务根地址（不带 /v1）
         # localProvider: ollama        # 默认沿用 digestProvider
         # localModel: qwen2.5:7b-instruct  # 默认沿用 digestModel
         # 硬规则：audience=group（非本人来源）的内容永不出本机，本地不可用就跳过

@@ -281,7 +281,8 @@ AGENTS.md 每个会话都注入，写坏了代价最高，所以同步不再「�
 | `autoDigestMode` | `archive` | `archive`=会话归档时；`idle`=闲置兜底 |
 | `digestProvider` / `digestModel` | 空 | 摘要单独用哪个模型（两个都填才生效，v2.73） |
 | `modelRoute` | 空 | 本地/在线自动切换：`auto` / `local` / `cloud`；空=旧行为（v2.76） |
-| `localProbeUrl` | `http://127.0.0.1:11434` | 本地模型探活地址（ollama `/api/tags`） |
+| `localProbeMode` | `ollama` | 探活协议：`ollama`（`/api/tags`）或 `openai`（`/v1/models`，非 ollama 本地服务用） |
+| `localProbeUrl` | `http://127.0.0.1:11434` | 本地模型探活地址；`openai` 模式填服务根地址（不带 `/v1`） |
 | `localProvider` / `localModel` | 空 | 本地模型；默认沿用 `digestProvider` / `digestModel` |
 | `digestTimeoutMs` | `120000` | 单次模型调用的看门狗；超时按失败处理（v2.76.1） |
 | `logMaxBytes` | `2000000` | 运行日志超过上限就轮转到 `memo-sync.log.1`（只留一代，v2.76.3） |
@@ -408,7 +409,8 @@ digestModel: qwen2.5:14b      # 例如本地 14B
 
 ```yaml
 modelRoute: auto                 # 留空=不启用（旧行为）；auto | local | cloud
-localProbeUrl: 'http://127.0.0.1:11434'   # 探 ollama /api/tags，1.5s 超时
+localProbeMode: ollama           # ollama=探 /api/tags（默认）| openai=探 /v1/models
+localProbeUrl: 'http://127.0.0.1:11434'   # 1.5s 超时；openai 模式填服务根地址（不带 /v1）
 localProvider: ollama            # 默认沿用 digestProvider
 localModel: qwen2.5:7b-instruct  # 默认沿用 digestModel
 ```
@@ -421,7 +423,8 @@ localModel: qwen2.5:7b-instruct  # 默认沿用 digestModel
 
 - **非本人来源的内容永远不出本机**：`audience=group` 或不带 owner 声明的会话只走本地，本地不可用就跳过，不回退在线；这条硬规则不受 `modelRoute` 影响。
 - 本地调用中途失败（连接错误/超时/空返回）时，**owner 内容**会降级在线一次并记 `route-fallback`；group 内容不降级。
-- 探活只读 `/api/tags`，不跑真实生成；每次决策打一行 `route route=… audience=… provider=… model=…`，拦截时打 `route-blocked reason=…`。
+- **不是 ollama 也能用**：LM Studio / vLLM / llama.cpp server / ollama 的 OpenAI 兼容口，把 `localProbeMode` 设成 `openai`（探 `/v1/models`）、`localProbeUrl` 填服务根地址即可；provider 仍需在 DSH 的 `llm-pi-ai` 里以 OpenAI 兼容方式注册。
+- 探活只读模型列表（`/api/tags` 或 `/v1/models`），不跑真实生成；每次决策打一行 `route route=… audience=… provider=… model=…`，拦截时打 `route-blocked reason=…`。
 - 改 `modelRoute` 不用重启：设置 → 插件里停用再启用即可（会重新执行 `apply`）。
 
 ### 卡死与备份顺序（v2.76.1）

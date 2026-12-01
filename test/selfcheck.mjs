@@ -483,7 +483,7 @@ if (health.status === 0 && String(health.stdout).trim() === '200') {
 
 // 15) 模型路由决策（v2.76）
 {
-  const { decideRoute, sessionAudience, probeLocalModel } = await import('../index.js');
+  const { decideRoute, sessionAudience, probeLocalModel, parseModelList } = await import('../index.js');
   const r = (o) => decideRoute(o).route;
   check('route: auto 本地可用走本地', r({ mode: 'auto', audience: 'owner', localOk: true, hasLocalModel: true }) === 'local');
   check('route: auto 本地挂了 owner 降级在线', r({ mode: 'auto', audience: 'owner', localOk: false, hasLocalModel: false }) === 'cloud');
@@ -500,6 +500,9 @@ if (health.status === 0 && String(health.stdout).trim() === '200') {
   check('audience: arg 模式一律 owner', sessionAudience('session-zzz', arg) === 'owner');
   check('audience: 拿不到 id 按默认', sessionAudience('', host) === 'group');
   check('route: 探针函数已导出', typeof probeLocalModel === 'function');
+  check('probe: ollama 解析 models[].name', JSON.stringify(parseModelList('ollama', { models: [{ name: 'qwen2.5:7b-instruct' }, { name: '' }] })) === '["qwen2.5:7b-instruct"]');
+  check('probe: openai 解析 data[].id', JSON.stringify(parseModelList('openai', { data: [{ id: 'qwen2.5-7b-instruct' }, { id: '' }] })) === '["qwen2.5-7b-instruct"]');
+  check('probe: 空返回不算模型', parseModelList('openai', {}).length === 0 && parseModelList('ollama', { models: [] }).length === 0);
 }
 
 // 16) 摘要看门狗（v2.76.1）
