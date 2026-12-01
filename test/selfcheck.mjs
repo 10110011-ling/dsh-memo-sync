@@ -470,6 +470,14 @@ if (health.status === 0 && String(health.stdout).trim() === '200') {
   check('supersede: 连改三次留三份备份', list.length === 3 && new Set(list).size === 3, JSON.stringify(list));
   check('supersede: 备份名带秒', list.every((n) => /T\d{6}(-\d+)?\.md$/.test(n)), JSON.stringify(list));
 
+  // 内容与最新一份备份相同就不重复写（纯省盘，不丢信息）
+  const beforeDedupe = backups().length;
+  supersedeEntry({ ...opts, query: 't1', body: '内容 D' }); // 备份改前正文
+  supersedeEntry({ ...opts, query: 't1', body: '内容 D' }); // 备份「内容 D」那一版
+  supersedeEntry({ ...opts, query: 't1', body: '内容 D' }); // 正文没变，最新备份里已经是它 → 跳过
+  const dedupeList = backups().slice(beforeDedupe);
+  check('supersede: 内容没变不重复备份', dedupeList.length === 2, JSON.stringify(dedupeList));
+
   fs2.rmSync(dir, { recursive: true, force: true });
 }
 

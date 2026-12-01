@@ -63,7 +63,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.74.9+pack-index';
+const BUILD = '2.75.1+memo-dedupe';
 
 export const inject = ['tools'];
 
@@ -285,6 +285,39 @@ function backupName(root, id) {
   const base = `${id}-${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
   let file = path.join(root, BANKUP_DIR, `${base}.md`);
   for (let i = 2; fs.existsSync(file); i += 1) file = path.join(root, BANKUP_DIR, `${base}-${i}.md`);
+  return file;
+}
+
+/**
+ * 给条目备份正文；和这个条目最新一份备份内容一样就不重复写（省盘、不丢信息）。
+ * 复用时把旧备份 mtime 刷新一下，免得被 pruneBackups 当成过期清掉。
+ * shortcut: 只和「最新一份」比；更早的重复不管（30 天后照常清）。
+ */
+function backupEntryLatest(root, id, raw) {
+  const dir = path.join(root, BANKUP_DIR);
+  let latest = '';
+  let latestMs = 0;
+  try {
+    for (const name of fs.readdirSync(dir)) {
+      if (!name.startsWith(id + '-') || !name.endsWith('.md')) continue;
+      const file = path.join(dir, name);
+      try {
+        const st = fs.statSync(file);
+        if (st.mtimeMs > latestMs) { latestMs = st.mtimeMs; latest = file; }
+      } catch {}
+    }
+  } catch {}
+  if (latest) {
+    try {
+      if (fs.readFileSync(latest, 'utf8') === raw) {
+        const now = new Date();
+        fs.utimesSync(latest, now, now);
+        return latest;
+      }
+    } catch {}
+  }
+  const file = backupName(root, id);
+  try { writeAtomic(file, raw); } catch {}
   return file;
 }
 
@@ -1248,10 +1281,7 @@ export function editEntry(options = {}) {
   }
   const replace = String(options.replace ?? '');
   const root = options.root || path.dirname(memoPath);
-  const backupFile = backupName(root, entry.id);
-  try {
-    writeAtomic(backupFile, raw);
-  } catch {}
+  const backupFile = backupEntryLatest(root, entry.id, raw);
   const next = raw.split(find).join(replace);
   writeAtomic(entry.file, next);
   const pruned = pruneBackups(root);
@@ -1290,8 +1320,7 @@ export function supersedeEntry(options = {}) {
 
   const raw = readIfExists(entry.file) ?? '';
   const root = options.root || path.dirname(memoPath);
-  const backupFile = backupName(root, entry.id);
-  try { writeAtomic(backupFile, raw); } catch {}
+  const backupFile = backupEntryLatest(root, entry.id, raw);
 
   // 保留原 front-matter 的其余键，只换 title / updated
   const fmMatch = /^---\n([\s\S]*?)\n---\n?/.exec(raw);
