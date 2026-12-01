@@ -1,6 +1,6 @@
 {
   "name": "dsh-memo-sync",
-  "version": "2.76.5",
+  "version": "2.76.6",
   "private": false,
   "type": "module",
   "license": "MIT",
@@ -18,7 +18,7 @@
   "bugs": {
     "url": "https://github.com/10110011-ling/dsh-memo-sync/issues"
   },
-  "description": "Directory-style long-term memory for DeepSeek Harness: one markdown file per topic, only an auto-generated index injected into AGENTS.md; layered entries with recall counters, verbatim conversation archive, cue-based recall and a 3D star map. Optional digest auto-switches between a local model and the cloud API, and content from non-owner sources never leaves the machine. No model calls by default.",
+  "description": "Directory-style long-term memory for DeepSeek Harness: one markdown file per topic, only a generated index in AGENTS.md, verbatim archive, cue-based recall, 3D star map. Digest can auto-switch local/cloud; non-owner content never leaves the machine.",
   "keywords": [
     "dsh",
     "dsh-plugin",
