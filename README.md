@@ -425,7 +425,7 @@ localModel: qwen2.5:7b-instruct  # 默认沿用 digestModel
 
 ### 卡死与备份顺序（v2.76.1）
 
-- **看门狗**：每次模型调用最多 `digestTimeoutMs`（默认 120s）。超时先调 `iterator.return()` 让 provider 尽量 abort，再按失败处理：owner 内容切在线、group 内容记失败并退避重试。
+- **看门狗**：每次模型调用最多 `digestTimeoutMs`（默认 120s）。超时先 `AbortController.abort()`（DSH 的 pi-ai provider 认 `options.signal`，会真的断开 HTTP → ollama 停止生成），再 `iterator.return()` 兜底，最后按失败处理：owner 内容切在线、group 内容记失败并退避重试。
 - **熔断**：本地卡死/报错后，本地路由冷却 `digestCooldownMs`（默认 5 分钟）——冷却期内 `auto` 直接把本地当不可用（owner 走在线、group 跳过），免得下一个块又撞进去。
 - **备份不受卡死影响**：每一轮归档先把**所有**待摘要会话的原话导出（`.memo-archive/`，幂等），再逐个调模型。所以模型卡死时，丢的只是「纪要」这一层，原话和冷备份（`~/.dsh/memo-backups`，独立定时器）都照常落盘。
 

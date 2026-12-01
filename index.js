@@ -63,7 +63,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.76.1+watchdog';
+const BUILD = '2.76.2+abort-watchdog';
 
 export const inject = ['tools'];
 
@@ -4154,7 +4154,10 @@ export function sessionAudience(sessionId, cfg = PRIVACY) {
  * shortcut: provider 若不理会 return()，后台可能还在生成；靠 route-cooling 别再撞进去。
  */
 export async function drainStream(llm, args, timeoutMs = 0) {
-  const stream = llm.stream(args);
+  // DSH 的 provider（pi-ai 系）认 options.signal：abort 会真的断开 HTTP，
+  // ollama 侧看到客户端断连就停止生成（实测：断连后 6 秒内无新 token、小请求 0.2s 返回）。
+  const controller = timeoutMs > 0 ? new AbortController() : null;
+  const stream = llm.stream(controller ? { ...args, signal: controller.signal } : args);
   const it = typeof stream?.[Symbol.asyncIterator] === "function"
     ? stream[Symbol.asyncIterator]()
     : { next: async () => ({ done: true, value: undefined }), return: async () => ({ done: true, value: undefined }) };
@@ -4164,6 +4167,7 @@ export async function drainStream(llm, args, timeoutMs = 0) {
   const timeout = timeoutMs > 0
     ? new Promise((_, reject) => {
         timer = setTimeout(() => {
+          try { controller.abort(); } catch {}
           try { it.return?.(); } catch {}
           reject(new Error(`model-timeout:${timeoutMs}ms`));
         }, timeoutMs);

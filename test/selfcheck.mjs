@@ -518,6 +518,11 @@ if (health.status === 0 && String(health.stdout).trim() === '200') {
   let emsg = '';
   try { await drainStream(errStream, {}, 1000); } catch (e) { emsg = String(e?.message || e); }
   check('watchdog: 流内错误照旧抛出', emsg === 'boom', emsg);
+
+  let aborted = false;
+  const hang = { stream: (args) => { args.signal?.addEventListener('abort', () => { aborted = true; }); return (async function* () { await new Promise(() => {}); })(); } };
+  try { await drainStream(hang, {}, 80); } catch {}
+  check('watchdog: 超时会 abort 请求', aborted === true);
 }
 
 console.log(failed === 0 ? '\nALL PASS' : '\nFAILED ' + failed);
