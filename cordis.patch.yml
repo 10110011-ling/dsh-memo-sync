@@ -44,7 +44,7 @@
         # localModel: qwen2.5:7b-instruct  # 默认沿用 digestModel
         # 硬规则：audience=group（非本人来源）的内容永不出本机，本地不可用就跳过
 
-        # ── 隐私口径（接群聊/多人频道之前必看）─────────────
+        # ── 隐私口径（接多人场景之前必看）─────────────
         # privacyMode: 'arg'           # arg=按调用方声明（旧行为）；host=按会话强制
         # ownerSessions: ''            # host 模式的主人会话 id（逗号分隔或数组）
         # defaultAudience: 'group'     # 未声明时的默认受众

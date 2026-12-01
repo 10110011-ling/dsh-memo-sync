@@ -40,7 +40,7 @@ dsh plugin --profile web add github:10110011-ling/dsh-memo-sync#v2.74.9
 
 **隐私**：不联网、无遥测。只写这四处 —— `备忘录/`、`.memo-archive/`、`~/.dsh/AGENTS.md`、`~/.dsh/memo-digest-seen.json`（外加运行日志 `~/.dsh/memo-sync.log`）。
 
-**群聊边界（v2.16）**：`visibility: private` 的条目与 `原文/` 归档，在 `memo_read({audience: "group"})`、`memo_recall({audience: "group"})`、以及侧栏/web 只读接口上都读不到——私密靠读取边界，不靠"我答应不说"。
+**多人场景边界（v2.16）**：`visibility: private` 的条目与 `原文/` 归档，在 `memo_read({audience: "group"})`、`memo_recall({audience: "group"})`、以及侧栏/web 只读接口上都读不到——私密靠读取边界，不靠"我答应不说"。
 
 **目录注入有预算（v2.17+，v2.23 改为新条目优先）**：人格 / 状态 / 近况先占固定额度，表格用剩下的；放不下时**整条跳过**（不在行中间截断），且**优先保留最新的条目**（按 mtime，输出仍按目录原顺序、原编号），末尾**列出没注入的 id（最多 8 个，v2.69.1 起）**——「还有 N 条」没法用，列 id 才能直接 `memo_read <id>` 取；全量用 `memo_list`。
 
@@ -120,7 +120,7 @@ _更早的变更记录已按月归档：`memo_read changelog-2026-10`_
 
 ## 多人场景的边界（v2.10）
 
-> 这节讲的是**机制**：任何把"第二个人说的话"送进来的场景（群聊、协作会话、多用户频道）都能用。
+> 这节讲的是**机制**：任何把"第二个人说的话"送进来的场景（多人会话、协作场景、多用户频道）都能用。
 > 具体怎么把某个平台接进来，属于平台适配工具的事，不在这里。
 
 **机制先于承诺**：
@@ -128,7 +128,7 @@ _更早的变更记录已按月归档：`memo_read changelog-2026-10`_
 - 明细 front matter 加 `visibility: private` → 目录页标题前带 🔒；`memo_append(..., visibility: "private")` 新建时生效
 - `memo_recall(cue, audience: "group")`：**跳过 private 条目，且完全不搜 `.memo-archive/` 原话**（群里只给提炼过的共享记忆）
 - 候选带尺寸（v2.28）：明细给 `bytes` / `lines`，原文段给 `bytes` / `messages`，折叠块给 `bytes`——先按大小决定值不值得读全文，而不是先 `memo_read` 再发现太长
-- 返回值带 `filteredPrivate` / `archiveSkipped`，工具末尾会明说"已跳过 N 条私密条目""群聊范围：没翻原话归档"——不静默过滤
+- 返回值带 `filteredPrivate` / `archiveSkipped`，工具末尾会明说"已跳过 N 条私密条目""多人场景范围：没翻原话归档"——不静默过滤
 - 目前 `对话摘要`、`陪伴节奏` 标了 private
 
 **v2.68 起：口径可以由宿主强制，不再只听调用方声明。**
@@ -145,7 +145,7 @@ defaultAudience: group     # 拿不到会话 id 时按这个（CLI 单机可设 
 
 规则一句话：**host 模式下 `audience` 入参被忽略**，命中白名单 → owner，其余 → group（私密条目整条不出现、原文不搜）。生效时日志会记一行 `privacy host-mode owners=…`，配错了能立刻看出来。
 
-> 为什么默认还是 `arg`：本机单用户时按参数走更省事；只有"会有第二个人说话"的场合（群聊/多人频道）才需要真强制。
+> 为什么默认还是 `arg`：本机单用户时按参数走更省事；只有"会有第二个人说话"的场合（多人场景）才需要真强制。
 
 已知未做（等真接多人频道再补）：稳定的 chat key（会话重建后记忆不散）、成员身份映射与 α 门控、外发前的二次确认闸门。
 
@@ -286,7 +286,7 @@ AGENTS.md 每个会话都注入，写坏了代价最高，所以同步不再「�
 | `digestTimeoutMs` | `120000` | 单次模型调用的看门狗；超时按失败处理（v2.76.1） |
 | `logMaxBytes` | `2000000` | 运行日志超过上限就轮转到 `memo-sync.log.1`（只留一代，v2.76.3） |
 | `digestCooldownMs` | `300000` | 本地卡死后暂停本地路由的时长（5 分钟） |
-| `privacyMode` | `arg` | `host` 才按会话强制私密（接群聊/多人频道前必看） |
+| `privacyMode` | `arg` | `host` 才按会话强制私密（接多人场景前必看） |
 | `presenceTopics` | `true` | 在场表是否写「在干什么」 |
 | `backup` | `false` | 归档后原样冷备份会话日志 |
 

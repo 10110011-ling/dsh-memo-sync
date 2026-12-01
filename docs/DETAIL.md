@@ -40,7 +40,7 @@
 > 在场（最近 30 分钟）：163983d6（刚刚 · 改向量索引）· 7cca2661（6 分钟前 · 写 B 站第二期）
 ```
 
-30 分钟过期、最多 4 条、每进程 20 秒最多写一次；群聊会话不写话题，`presenceTopics: false` 可全关。
+30 分钟过期、最多 4 条、每进程 20 秒最多写一次；多人会话不写话题，`presenceTopics: false` 可全关。
 
 **8. 收敛权重**（v2.67）
 `memo_weights`：按「类别基准 + 新近度 + 稳定性」给每条打分，列各层条数与上限。**只算不删**——超限才给建议名单，退役仍走 `memo_archive`（归档后还能 `memo_read`）。
@@ -57,7 +57,7 @@
 AGENTS.md 每个会话都注入，写坏了代价最高。所以同步不是「写完就算」：写前快照（`.memo-bankups/agents/`，留 20 份）→ 写后校验（标记各一次、块外一字未动）→ 失败自动回滚 → `.memo-sync.lock` 独占锁。
 
 **13. 隐私口径**（v2.68）
-`audience` 原本是入参（模型自己传 `owner` 就能读私密）。现在可以改 `privacyMode: host`：按**会话**判定，命中 `ownerSessions` 白名单才算主人，其余一律当群聊（私密条目整条不出现、不搜原文）。默认仍是旧行为。
+`audience` 原本是入参（模型自己传 `owner` 就能读私密）。现在可以改 `privacyMode: host`：按**会话**判定，命中 `ownerSessions` 白名单才算主人，其余一律当多人场景（私密条目整条不出现、不搜原文）。默认仍是旧行为。
 
 **14. 星图 + 只读网页**
 会话视图的 3D 星图（中心是 DSH 恒星，主题是主星，片段是卫星）；另有自包含的 `_星图.html`。`http://127.0.0.1:8791/` 列出所有已存会话，逐段翻原话，本机只读。
@@ -86,4 +86,4 @@ AGENTS.md 每个会话都注入，写坏了代价最高。所以同步不是「�
 - **本地/在线自动切换（v2.76）**：`modelRoute: auto` 每 30s 探一次本地 ollama（`/api/tags`，1.5s 超时）；本地挂了只让 owner 内容降级在线，`audience=group`（非本人来源）的内容永远不出本机、本地不可用就跳过。日志里看 `route route=…` / `route-blocked reason=…` / `route-fallback`。
 - **日志与段索引维护（v2.76.3）**：`memo-sync.log` 超过 `logMaxBytes`（默认 2 MB）自动轮转到 `.1`，只留一代；空闲维护每 10 分钟顺手修一次过期的段索引（`index-healed=N`），`memo_index status` 不会再长期显示脏。
 - **看门狗与备份顺序（v2.76.1/v2.76.2）**：单次模型调用超过 `digestTimeoutMs`（默认 120s）就 abort 请求（provider 认 `options.signal`，会断开 HTTP，ollama 随即停止生成）并抛 `model-timeout`，落在失败分支（owner 切在线、group 退避重试）；随后本地路由冷却 `digestCooldownMs`（默认 5 分钟，日志 `route-cooling`）。归档轮询改成两段：先把本轮所有待摘要会话的原话导出（幂等），再逐个摘要——模型卡死只丢纪要，不丢原话。
-- **手记与在场只服务单机**：接群聊/多人频道之前必须先把 `privacyMode` 切成 `host` 并配白名单，否则私密只靠调用方自觉。
+- **手记与在场只服务单机**：接多人场景之前必须先把 `privacyMode` 切成 `host` 并配白名单，否则私密只靠调用方自觉。

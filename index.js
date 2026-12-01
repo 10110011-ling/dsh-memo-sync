@@ -70,7 +70,7 @@ export const inject = ['tools'];
 // ---------------------------------------------------------------- 隐私口径（v2.68）
 /**
  * 私密条目到底能不能读，不该由调用方一句话说了算（模型自己传 owner 就能读）。
- * host 模式改成按会话判定：会话 id 命中 ownerSessions 前缀才算主人，其余一律按群聊处理。
+ * host 模式改成按会话判定：会话 id 命中 ownerSessions 前缀才算主人，其余一律按多人场景处理。
  * 默认仍是 arg 模式（旧行为），要真正生效就在 config 里写 privacyMode: host + ownerSessions。
  */
 const PRIVACY = { mode: 'arg', ownerSessions: [], defaultAudience: 'group' };
@@ -597,7 +597,7 @@ export function presenceLine(memoDir, now = Date.now()) {
     if (m < 1) return '刚刚';
     return m < 60 ? m + ' 分钟前' : Math.round(m / 60) + ' 小时前';
   };
-  // 话题可能含原话，接群聊前把 presenceTopics 关掉，只留会话前缀 + 时间
+  // 话题可能含原话，接多人场景前把 presenceTopics 关掉，只留会话前缀 + 时间
   const withTopic = syncRefs.presenceTopics !== false;
   const parts = rows.map(([sid, v]) => sid + '（' + ago(v.at) + (withTopic && v.topic ? ' · ' + v.topic : '') + '）');
   return '> 在场（最近 30 分钟）：' + parts.join(' · ') + ' —— 别的会话在干什么；不是你会话里发生的事。';
@@ -1546,7 +1546,7 @@ const MEMO_APPEND = {
       text: { type: 'string', description: '一条要点，写成一句话。例如「停掉 SurfCore 桥接，开关在 ~/.dsh/surfcore/config.json 的 platforms.start.qq=false」。' },
       topic: { type: 'string', description: '写进哪一条明细：用目录里的 id（如 qq / todo / paths），或一个不存在的新主题名（会自动新建一条）。默认 changelog。' },
       layer: { type: 'string', description: '可选（仅新建条目时生效）：core / fact / skill / daily / emotion。写「她自己的感受、关系、没解决的事」用 emotion。' },
-      visibility: { type: 'string', description: '可选（仅新建条目时生效）：private = 只给主人看，memo_recall 的 audience="group" 会跳过它（群聊/多人频道用）。默认 shared。' },
+      visibility: { type: 'string', description: '可选（仅新建条目时生效）：private = 只给主人看，memo_recall 的 audience="group" 会跳过它（多人场景用）。默认 shared。' },
       tags: { type: 'string', description: '可选（仅新建条目时生效）：关键词，逗号分隔，便于 memo_recall 命中。' },
       scope: { type: 'string', description: '可选（仅新建条目时生效）：world / topic:名 / file:路径 / session:会话id。file: 开头的条目只在会话碰过该文件时优先召回。' },
       importance: { type: 'string', enum: ['high', 'normal'], description: '可选：high = 重要事件（行首标 ★，变更记录里一眼可分）；normal = 普通流水，默认。' },
@@ -1786,7 +1786,7 @@ const MEMO_READ = {
       },
       audience: {
         type: 'string',
-        description: 'owner（默认，主人私聊）/ group（群聊：私密条目与原文归档都读不到）。',
+        description: 'owner（默认，主人私聊）/ group（多人场景：私密条目与原文归档都读不到）。',
       },
       cursor: {
         type: 'string',
@@ -1887,7 +1887,7 @@ const MEMO_LIST = {
     type: 'object',
     properties: {
       query: { type: 'string', description: '可选：只看标题或关键词命中的条目。' },
-      audience: { type: 'string', description: 'owner（默认）/ group（群聊：私密条目整条不列出）。' },
+      audience: { type: 'string', description: 'owner（默认）/ group（多人场景：私密条目整条不列出）。' },
     },
     additionalProperties: false,
   },
@@ -1921,7 +1921,7 @@ const MEMO_LIST = {
       const rows = value.entries.map(
         (e) => `- ${e.private ? '🔒 ' : ''}${e.id}｜${e.title}｜${e.bytes} B${e.tags.length ? `｜${e.tags.join(' · ')}` : ''}`,
       );
-      const tail = value.filteredPrivate ? `\n\n_已跳过 ${value.filteredPrivate} 条私密条目（群聊不可见）。_` : '';
+      const tail = value.filteredPrivate ? `\n\n_已跳过 ${value.filteredPrivate} 条私密条目（多人场景不可见）。_` : '';
       return [{ type: 'text', text: `共 ${value.total} 条：\n${rows.join('\n')}${tail}` }];
     },
   },
@@ -3366,7 +3366,7 @@ export function recallByCue({ memoDir, archiveDir, cue, limit = 3, includeArchiv
 const MEMO_RECALL = {
   name: 'memo_recall',
   description:
-    '按线索（人 / 时间 / 地点 / 话题 / 「那件事」）找回相关记忆：先查明细（标题、关键词、正文），再去 .memo-archive/ 原话里找带出处的片段。两段式：全部关键词命中记 exact，只命中一部分记 fallback（如实标注，不假装命中）；7 天内推过的条目默认不再出现。audience="group" 时只返回 shared 条目、且不翻原话（群聊/多人频道用）。只返回少量候选，不整段倒出。',
+    '按线索（人 / 时间 / 地点 / 话题 / 「那件事」）找回相关记忆：先查明细（标题、关键词、正文），再去 .memo-archive/ 原话里找带出处的片段。两段式：全部关键词命中记 exact，只命中一部分记 fallback（如实标注，不假装命中）；7 天内推过的条目默认不再出现。audience="group" 时只返回 shared 条目、且不翻原话（多人场景用）。只返回少量候选，不整段倒出。',
   parameters: {
     type: 'object',
     properties: {
@@ -3375,7 +3375,7 @@ const MEMO_RECALL = {
       includeArchive: { type: 'boolean', description: '是否去原文归档里找（默认 true）。' },
       includeRecent: { type: 'boolean', description: '把 7 天内推过的候选也列出来（默认 false，会列在 suppressed 里）。' },
       mark: { type: 'boolean', description: '把这次返回的候选标记为「已提过」（默认 false）。准备真的说出来时传 true。' },
-      audience: { type: 'string', description: 'owner（默认，主人私聊）/ group（群聊：跳过 visibility=private 的条目，且不搜原文归档）。' },
+      audience: { type: 'string', description: 'owner（默认，主人私聊）/ group（多人场景：跳过 visibility=private 的条目，且不搜原文归档）。' },
       speaker: { type: 'string', description: 'any（默认）/ user（只找用户说过的）/ assistant（只找助手说过的，「你说过…」用这个）。只作用于原文归档。' },
       file: { type: 'string', description: '可选：只找绑定到这个文件（scope: file:路径）的条目；不传则用本会话碰过的文件。' },
     },
@@ -3474,8 +3474,8 @@ const MEMO_RECALL = {
       const tail = [];
       if (v.fallback) tail.push('_有 fallback 命中：只是部分关键词对上，回答前先确认是不是同一件事。_');
       if (v.coverage && v.coverage.archiveSearched === false) tail.push('_这次没翻原话归档。_');
-      if (v.archiveSkipped) tail.push('_群聊范围：只查了共享条目，没有翻原话归档。_');
-      if (v.filteredPrivate) tail.push('_已跳过 ' + v.filteredPrivate + ' 条私密条目（群聊不可见）。_');
+      if (v.archiveSkipped) tail.push('_多人场景范围：只查了共享条目，没有翻原话归档。_');
+      if (v.filteredPrivate) tail.push('_已跳过 ' + v.filteredPrivate + ' 条私密条目（多人场景不可见）。_');
       if (v.suppressed && v.suppressed.length) {
         tail.push('_另有 ' + v.suppressed.length + ' 条 7 天内推过（' + v.suppressed.map((x) => x.id).slice(0, 3).join('、') + '），已压掉。_');
       }
@@ -3483,7 +3483,7 @@ const MEMO_RECALL = {
       if (!rows.length) {
         const extra = tail.length ? '；' + tail.join(' ') : '';
         const covLine = cov
-          ? '\n覆盖：扫了 ' + cov.entriesScanned + ' 条明细、' + cov.archiveScanned + ' 段原文' + (cov.archiveSearched ? '' : '（群聊：没翻原文）') + '。'
+          ? '\n覆盖：扫了 ' + cov.entriesScanned + ' 条明细、' + cov.archiveScanned + ' 段原文' + (cov.archiveSearched ? '' : '（多人场景：没翻原文）') + '。'
           : '';
         return [{ type: 'text', text: '线索「' + v.cue + '」没有命中（扫了 ' + v.scanned + ' 段原文）' + extra + '。' + covLine + (v.note ? '\n' + v.note : '') }];
       }
@@ -3539,7 +3539,7 @@ const MEMO_DIARY = {
     properties: {
       date: { type: "string", description: "可选：YYYY-MM-DD；不传则列所有天。" },
       rebuild: { type: "boolean", description: "可选：先从当前对话摘要立即重建日记。" },
-      audience: { type: "string", description: "owner（默认）/ group；对话摘要是私密条目，群聊不可读。" },
+      audience: { type: "string", description: "owner（默认）/ group；对话摘要是私密条目，多人场景不可读。" },
     },
     additionalProperties: false,
   },
@@ -3574,7 +3574,7 @@ const MEMO_DIARY = {
     },
   },
   async execute(args = {}) {
-    if (args?.audience === "group") return { ok: false, error: "对话摘要是私密条目，群聊不可读" };
+    if (args?.audience === "group") return { ok: false, error: "对话摘要是私密条目，多人场景不可读" };
     try {
       if (args?.rebuild) rebuildDiary(syncRefs.memoDir);
       if (args?.date) {
@@ -5780,7 +5780,7 @@ export function apply(ctx, config = {}) {
               rememberEvent(id, role, text);
               if (role === "user") {
                 try {
-                  // 群聊会话不把话题写进在场表（只留会话前缀 + 时间）
+                  // 多人会话不把话题写进在场表（只留会话前缀 + 时间）
                   const aud = resolveAudience({}, { sessionId: id });
                   recordPresence(memoDir, id, aud === "group" ? "" : stripInjectedContext(String(text ?? ""), role));
                 } catch {}
