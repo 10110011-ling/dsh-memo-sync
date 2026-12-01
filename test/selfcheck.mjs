@@ -525,5 +525,35 @@ if (health.status === 0 && String(health.stdout).trim() === '200') {
   check('watchdog: 超时会 abort 请求', aborted === true);
 }
 
+// 17) 日志轮转 + 段索引自愈（v2.76.3）
+{
+  const fs2 = await import('node:fs');
+  const os2 = await import('node:os');
+  const path2 = await import('node:path');
+  const { rotateLogIfNeeded, rebuildSegIndex, segIndexStatus, healSegIndex } = await import('../index.js');
+
+  const dir = fs2.mkdtempSync(path2.join(os2.tmpdir(), 'memo-log-'));
+  const log = path2.join(dir, 'memo.log');
+  fs2.writeFileSync(log, 'x'.repeat(2000));
+  check('log: 没超上限不轮转', rotateLogIfNeeded(log, 5000) === false && fs2.existsSync(log));
+  fs2.writeFileSync(log, 'y'.repeat(6000));
+  const rotated = rotateLogIfNeeded(log, 5000);
+  check('log: 超上限轮转到 .1', rotated === true && !fs2.existsSync(log) && fs2.statSync(log + '.1').size === 6000);
+  fs2.rmSync(dir, { recursive: true, force: true });
+
+  const idir = fs2.mkdtempSync(path2.join(os2.tmpdir(), 'memo-heal-'));
+  const arch = path2.join(idir, 'arch');
+  fs2.mkdirSync(path2.join(arch, 'abc12345'), { recursive: true });
+  const seg = path2.join(arch, 'abc12345', '01.md');
+  fs2.writeFileSync(seg, 'hello 记忆');
+  rebuildSegIndex(idir, arch);
+  check('索引: 重建后不脏', segIndexStatus(idir, arch).stale === 0);
+  fs2.writeFileSync(seg, 'hello 记忆（改过之后变长了）');
+  check('索引: 改过之后算脏', segIndexStatus(idir, arch).stale === 1);
+  const healed = healSegIndex(idir, arch);
+  check('索引: heal 修好脏条目', healed.fixed === 1 && segIndexStatus(idir, arch).stale === 0, JSON.stringify(healed));
+  fs2.rmSync(idir, { recursive: true, force: true });
+}
+
 console.log(failed === 0 ? '\nALL PASS' : '\nFAILED ' + failed);
 process.exit(failed === 0 ? 0 : 1);

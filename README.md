@@ -284,6 +284,7 @@ AGENTS.md 每个会话都注入，写坏了代价最高，所以同步不再「�
 | `localProbeUrl` | `http://127.0.0.1:11434` | 本地模型探活地址（ollama `/api/tags`） |
 | `localProvider` / `localModel` | 空 | 本地模型；默认沿用 `digestProvider` / `digestModel` |
 | `digestTimeoutMs` | `120000` | 单次模型调用的看门狗；超时按失败处理（v2.76.1） |
+| `logMaxBytes` | `2000000` | 运行日志超过上限就轮转到 `memo-sync.log.1`（只留一代，v2.76.3） |
 | `digestCooldownMs` | `300000` | 本地卡死后暂停本地路由的时长（5 分钟） |
 | `privacyMode` | `arg` | `host` 才按会话强制私密（接群聊/多人频道前必看） |
 | `presenceTopics` | `true` | 在场表是否写「在干什么」 |

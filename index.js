@@ -63,7 +63,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.76.2+abort-watchdog';
+const BUILD = '2.76.3+maintenance';
 
 export const inject = ['tools'];
 
@@ -3808,6 +3808,39 @@ export function rebuildSegIndex(memoDir, archiveDir) {
   return { ok: true, segments: segs, indexFiles: Object.keys(idx.files).length, indexBytes: bytes };
 }
 
+/**
+ * 只修过期/缺失的段索引条目（不改别的），让 memo_index status 不再长期显示脏。
+ * 召回时本来也会懒修，这里只是让「没有召回时」也能落到磁盘上。
+ */
+export function healSegIndex(memoDir, archiveDir) {
+  const idx = readSegIndex(memoDir);
+  let seen = 0;
+  let fixed = 0;
+  try {
+    for (const s8 of fs.readdirSync(archiveDir)) {
+      if (!/^[0-9a-f]{6,12}$/i.test(s8)) continue;
+      const dir = path.join(archiveDir, s8);
+      let names = [];
+      try { names = fs.readdirSync(dir); } catch { continue; }
+      for (const f of names) {
+        if (!/^\d{2}\.md$/.test(f)) continue;
+        const file = path.join(dir, f);
+        let st;
+        try { st = fs.statSync(file); } catch { continue; }
+        seen += 1;
+        const cur = idx.files[file];
+        if (cur && cur.mtime === st.mtimeMs && cur.size === st.size) continue;
+        let text = '';
+        try { text = fs.readFileSync(file, 'utf8'); } catch { continue; }
+        idx.files[file] = { mtime: st.mtimeMs, size: st.size, tokens: segTokens(text) };
+        fixed += 1;
+      }
+    }
+  } catch {}
+  if (fixed) writeSegIndex(memoDir, idx);
+  return { seen, fixed };
+}
+
 const MEMO_INDEX = {
   name: 'memo_index',
   description:
@@ -5215,9 +5248,27 @@ function logPath() {
   return process.env.DSH_MEMO_LOG || path.join(os.homedir(), '.dsh', 'memo-sync.log');
 }
 
+const LOG_LIMIT = { maxBytes: 2_000_000 };
+
+/** 日志超过上限就轮转一份 .1（只留一代）；返回是否轮转过。 */
+export function rotateLogIfNeeded(file, maxBytes = LOG_LIMIT.maxBytes) {
+  try {
+    const st = fs.statSync(file);
+    if (st.size < maxBytes) return false;
+    const bak = file + '.1';
+    try { fs.rmSync(bak, { force: true }); } catch {}
+    fs.renameSync(file, bak);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function note(line) {
   try {
-    fs.appendFileSync(logPath(), `${new Date().toISOString()} ${line}\n`);
+    const file = logPath();
+    rotateLogIfNeeded(file);
+    fs.appendFileSync(file, `${new Date().toISOString()} ${line}\n`);
   } catch {}
 }
 
@@ -5467,6 +5518,7 @@ export function apply(ctx, config = {}) {
   ROUTE.probeUrl = String(config?.localProbeUrl ?? 'http://127.0.0.1:11434').trim() || 'http://127.0.0.1:11434';
   ROUTE.localProvider = String(config?.localProvider ?? '').trim() || syncRefs.digestProvider || 'ollama';
   ROUTE.localModel = String(config?.localModel ?? '').trim() || syncRefs.digestModel;
+  if (Number.isFinite(config?.logMaxBytes)) LOG_LIMIT.maxBytes = Math.max(100_000, config.logMaxBytes);
   ROUTE.timeoutMs = Number.isFinite(config?.digestTimeoutMs) ? Math.max(5_000, config.digestTimeoutMs) : 120_000;
   ROUTE.cooldownMs = Number.isFinite(config?.digestCooldownMs) ? Math.max(10_000, config.digestCooldownMs) : 300_000;
   if (ROUTE.mode) note(`model-route mode=${ROUTE.mode} probe=${ROUTE.probeUrl} local=${ROUTE.localProvider}/${ROUTE.localModel || '（未配置）'}`);
@@ -5655,17 +5707,24 @@ export function apply(ctx, config = {}) {
   const autoMaintain = config?.autoMaintain !== false;
   const idleSyncMs = Number.isFinite(config?.idleSyncMs) ? Math.max(5000, config.idleSyncMs) : 15000;
   let idleTimer = null;
+  let lastIndexHeal = 0;
   const runMaintenance = (why) => {
     try {
       const s0 = syncOnce({ memoPath, memoDir, agentsPath, maxBytes });
       const star = refreshStarMap(memoDir);
       const pruned = pruneTouch(memoDir);
+      let healed = 0;
+      if (Date.now() - lastIndexHeal > 10 * 60 * 1000) {
+        lastIndexHeal = Date.now();
+        try { healed = healSegIndex(memoDir, archiveDir).fixed; } catch {}
+      }
       note(
         'maintain ' +
           why +
           ' sync=' + (s0.changed ? 'changed' : 'same') +
           ' star=' + (star ? 'rebuilt' : 'same') +
           ' touch-pruned=' + pruned +
+          ' index-healed=' + healed +
           ' entries=' + (s0.entries ?? 0),
       );
     } catch (error) {
