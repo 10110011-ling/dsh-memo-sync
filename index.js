@@ -63,7 +63,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.76.3+maintenance';
+const BUILD = '2.76.4+heal-fix';
 
 export const inject = ['tools'];
 
@@ -5716,7 +5716,9 @@ export function apply(ctx, config = {}) {
       let healed = 0;
       if (Date.now() - lastIndexHeal > 10 * 60 * 1000) {
         lastIndexHeal = Date.now();
-        try { healed = healSegIndex(memoDir, archiveDir).fixed; } catch {}
+        try { healed = healSegIndex(memoDir, path.join(syncRefs.root, ARCHIVE_DIR)).fixed; } catch (error) {
+          note('index-heal-failed ' + String(error?.message ?? error).slice(0, 120));
+        }
       }
       note(
         'maintain ' +
