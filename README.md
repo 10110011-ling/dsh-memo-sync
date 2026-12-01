@@ -283,6 +283,8 @@ AGENTS.md 每个会话都注入，写坏了代价最高，所以同步不再「�
 | `modelRoute` | 空 | 本地/在线自动切换：`auto` / `local` / `cloud`；空=旧行为（v2.76） |
 | `localProbeUrl` | `http://127.0.0.1:11434` | 本地模型探活地址（ollama `/api/tags`） |
 | `localProvider` / `localModel` | 空 | 本地模型；默认沿用 `digestProvider` / `digestModel` |
+| `digestTimeoutMs` | `120000` | 单次模型调用的看门狗；超时按失败处理（v2.76.1） |
+| `digestCooldownMs` | `300000` | 本地卡死后暂停本地路由的时长（5 分钟） |
 | `privacyMode` | `arg` | `host` 才按会话强制私密（接群聊/多人频道前必看） |
 | `presenceTopics` | `true` | 在场表是否写「在干什么」 |
 | `backup` | `false` | 归档后原样冷备份会话日志 |
@@ -420,6 +422,12 @@ localModel: qwen2.5:7b-instruct  # 默认沿用 digestModel
 - 本地调用中途失败（连接错误/超时/空返回）时，**owner 内容**会降级在线一次并记 `route-fallback`；group 内容不降级。
 - 探活只读 `/api/tags`，不跑真实生成；每次决策打一行 `route route=… audience=… provider=… model=…`，拦截时打 `route-blocked reason=…`。
 - 改 `modelRoute` 不用重启：设置 → 插件里停用再启用即可（会重新执行 `apply`）。
+
+### 卡死与备份顺序（v2.76.1）
+
+- **看门狗**：每次模型调用最多 `digestTimeoutMs`（默认 120s）。超时先调 `iterator.return()` 让 provider 尽量 abort，再按失败处理：owner 内容切在线、group 内容记失败并退避重试。
+- **熔断**：本地卡死/报错后，本地路由冷却 `digestCooldownMs`（默认 5 分钟）——冷却期内 `auto` 直接把本地当不可用（owner 走在线、group 跳过），免得下一个块又撞进去。
+- **备份不受卡死影响**：每一轮归档先把**所有**待摘要会话的原话导出（`.memo-archive/`，幂等），再逐个调模型。所以模型卡死时，丢的只是「纪要」这一层，原话和冷备份（`~/.dsh/memo-backups`，独立定时器）都照常落盘。
 
 ## 原文归档（v2.3）
 

@@ -502,5 +502,23 @@ if (health.status === 0 && String(health.stdout).trim() === '200') {
   check('route: 探针函数已导出', typeof probeLocalModel === 'function');
 }
 
+// 16) 摘要看门狗（v2.76.1）
+{
+  const { drainStream } = await import('../index.js');
+  const stuck = { stream: () => (async function* () { yield { type: 'text-delta', text: 'a' }; await new Promise(() => {}); })() };
+  let msg = '';
+  try { await drainStream(stuck, {}, 80); } catch (e) { msg = String(e?.message || e); }
+  check('watchdog: 卡住的流按超时抛错', /model-timeout/.test(msg), msg);
+
+  const quick = { stream: () => (async function* () { yield { type: 'text-delta', text: 'hi' }; yield { type: 'finish', reason: { kind: 'stop' } }; })() };
+  const r = await drainStream(quick, {}, 1000);
+  check('watchdog: 正常流不受影响', r.out === 'hi' && r.finishKind === 'stop', JSON.stringify(r));
+
+  const errStream = { stream: () => (async function* () { yield { type: 'finish', reason: { kind: 'error', failure: { message: 'boom' } } }; })() };
+  let emsg = '';
+  try { await drainStream(errStream, {}, 1000); } catch (e) { emsg = String(e?.message || e); }
+  check('watchdog: 流内错误照旧抛出', emsg === 'boom', emsg);
+}
+
 console.log(failed === 0 ? '\nALL PASS' : '\nFAILED ' + failed);
 process.exit(failed === 0 ? 0 : 1);

@@ -63,7 +63,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.76.0+model-route';
+const BUILD = '2.76.1+watchdog';
 
 export const inject = ['tools'];
 
@@ -4094,8 +4094,16 @@ export function resolveDigestModel(digestCfg, sel, opts) {
  *   localProvider / localModel  本地模型；默认沿用 digestProvider / digestModel
  * shortcut: 只用 /api/tags 探活（1.5s），不跑真实生成；切 modelRoute 要重启 DSH（注册时读一次）。
  */
-const ROUTE = { mode: '', probeUrl: 'http://127.0.0.1:11434', localProvider: '', localModel: '' };
+const ROUTE = { mode: '', probeUrl: 'http://127.0.0.1:11434', localProvider: '', localModel: '', timeoutMs: 120_000, cooldownMs: 300_000 };
 const PROBE = { url: '', at: 0, ok: false, models: [] };
+/** 本地模型卡死后的冷却：冷却期内 local 一律视为不可用（auto 下 owner 走在线、group 跳过）。 */
+const COOL = { until: 0, reason: '' };
+function localCooling(now = Date.now()) { return now < COOL.until; }
+function coolLocal(ms, reason) {
+  COOL.until = Date.now() + ms;
+  COOL.reason = reason;
+  note(`route-cooling ms=${ms} reason=${reason}`);
+}
 
 /** 路由决策（纯函数，便于自检）：local / cloud / blocked。 */
 export function decideRoute({ mode, audience, localOk, hasLocalModel }) {
@@ -4140,20 +4148,44 @@ export function sessionAudience(sessionId, cfg = PRIVACY) {
   return owners.some((p) => sid.startsWith(p)) ? 'owner' : 'group';
 }
 
-/** 把一次 llm.stream 读干：返回正文与 finish 原因；流里报错直接抛。 */
-async function drainStream(llm, args) {
+/**
+ * 把一次 llm.stream 读干：返回正文与 finish 原因；流里报错直接抛。
+ * timeoutMs > 0 时是看门狗：超时先调 iterator.return() 让 provider 尽量 abort，再抛 model-timeout。
+ * shortcut: provider 若不理会 return()，后台可能还在生成；靠 route-cooling 别再撞进去。
+ */
+export async function drainStream(llm, args, timeoutMs = 0) {
+  const stream = llm.stream(args);
+  const it = typeof stream?.[Symbol.asyncIterator] === "function"
+    ? stream[Symbol.asyncIterator]()
+    : { next: async () => ({ done: true, value: undefined }), return: async () => ({ done: true, value: undefined }) };
   let out = "";
   let finishKind = "";
-  const stream = llm.stream(args);
-  for await (const chunk of stream) {
-    if (!chunk) continue;
-    if (chunk.type === "text-delta" && chunk.text) out += chunk.text;
-    if (chunk.type === "finish") {
-      finishKind = String(chunk.reason?.kind || finishKind || "");
-      if (chunk.reason?.kind === "error") {
-        throw new Error(chunk.reason?.failure?.message || "模型调用失败");
+  let timer = null;
+  const timeout = timeoutMs > 0
+    ? new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          try { it.return?.(); } catch {}
+          reject(new Error(`model-timeout:${timeoutMs}ms`));
+        }, timeoutMs);
+        // 不 unref：事件循环空了（典型是 CLI 自检）也要让看门狗到点 fire
+      })
+    : null;
+  try {
+    while (true) {
+      const step = await (timeout ? Promise.race([it.next(), timeout]) : it.next());
+      if (!step || step.done) break;
+      const chunk = step.value;
+      if (!chunk) continue;
+      if (chunk.type === "text-delta" && chunk.text) out += chunk.text;
+      if (chunk.type === "finish") {
+        finishKind = String(chunk.reason?.kind || finishKind || "");
+        if (chunk.reason?.kind === "error") {
+          throw new Error(chunk.reason?.failure?.message || "模型调用失败");
+        }
       }
     }
+  } finally {
+    if (timer) clearTimeout(timer);
   }
   return { out, finishKind };
 }
@@ -4178,11 +4210,12 @@ async function summarize(ctx, text, opts = {}) {
   let routeMode = '';
   if (ROUTE.mode) {
     const audience = String(opts?.audience || 'owner').toLowerCase() === 'group' ? 'group' : 'owner';
+    const cooling = localCooling();
     let probe = { ok: false, models: [] };
-    try { probe = await probeLocalModel(); } catch {}
+    if (!cooling) { try { probe = await probeLocalModel(); } catch {} }
     const localModel = ROUTE.localModel || picked.model || '';
     const hasLocalModel = Boolean(localModel) && probe.models.includes(localModel);
-    const decision = decideRoute({ mode: ROUTE.mode, audience, localOk: probe.ok, hasLocalModel });
+    const decision = decideRoute({ mode: ROUTE.mode, audience, localOk: probe.ok && !cooling, hasLocalModel });
     if (decision.route === 'blocked') {
       note(`route-blocked reason=${decision.reason} audience=${audience} probe=${probe.ok} localModel=${localModel || '（未配置）'}`);
       throw new Error(`模型路由拦截：${decision.reason}`);
@@ -4238,15 +4271,17 @@ async function summarize(ctx, text, opts = {}) {
     };
     let drained;
     try {
-      drained = await drainStream(llm, args);
+      drained = await drainStream(llm, args, ROUTE.timeoutMs);
+      if (routeMode === 'local') COOL.until = 0;
     } catch (error) {
       // 本地模型中途出错 → owner 内容允许降级在线一次；group 内容不降级（硬规则）。
       const audience = String(opts?.audience || 'owner').toLowerCase() === 'group' ? 'group' : 'owner';
+      if (routeMode === 'local') coolLocal(ROUTE.cooldownMs, /^model-timeout/.test(String(error?.message ?? error)) ? 'timeout' : 'error');
       const canFallback = routeMode === 'local' && audience === 'owner' && sel?.provider && sel?.model;
       if (!canFallback) throw error;
       note(`route-fallback from=local reason=${String(error?.message ?? error).slice(0, 80)}`);
       provider = String(sel.provider); model = String(sel.model); routeMode = 'cloud';
-      drained = await drainStream(llm, { ...args, provider, model });
+      drained = await drainStream(llm, { ...args, provider, model }, ROUTE.timeoutMs);
     }
     const out = drained.out;
     const finishKind = drained.finishKind;
@@ -5118,6 +5153,17 @@ function digestNote(sessionId, count, archive) {
  *   { status: "failed", reason }— 模型失败/返回空，不能写进 seen，留给下一轮重试
  * 原文导出排在调模型之前：模型挂了也不至于连原话都没留下（exportArchive 幂等）。
  */
+/** 只导出原话、不调模型（幂等）。pollArchived 在摘要前先跑一遍，模型卡死也有原文。 */
+function exportArchivedRaw(sessionId) {
+  const fromLog = transcriptFromLog(currentCtx, sessionId, 0, ARCHIVE_MESSAGE_CAP);
+  const fromBuf = buildTranscript(sessionId, 0, 0);
+  const useLog = fromLog.count >= (fromBuf.slice ?? 0);
+  const entries = useLog
+    ? fromLog.entries
+    : (transcript.get(sessionId) ?? []).map((m) => ({ role: m.role, text: m.text }));
+  return exportArchive(sessionId, entries);
+}
+
 async function digestArchived(sessionId) {
   // 取全文（0 = 不截断），分段摘要自己控制每块大小；直接截 20k 会漏掉长会话中间的内容
   const fromLog = transcriptFromLog(currentCtx, sessionId, 0, ARCHIVE_MESSAGE_CAP);
@@ -5202,10 +5248,23 @@ async function pollArchived() {
       saveSeen(archivedSeen);
       note(`archive-reconcile cleared=${cleared}`);
     }
+    const pending = [];
     for (const id of ids) {
       if (archivedSeen.has(id)) continue;
       const retry = archiveRetry.get(id);
       if (retry && retry.nextAt > Date.now()) continue;
+      pending.push(id);
+    }
+    // 先把这一轮所有待摘要会话的原话落盘（幂等）：模型卡死/超时也不耽误任何会话的原文备份
+    for (const id of pending) {
+      try {
+        exportArchivedRaw(id);
+      } catch (error) {
+        note(`archive-export-failed session=${id} ${String(error?.message ?? error).slice(0, 120)}`);
+      }
+    }
+    for (const id of pending) {
+      const retry = archiveRetry.get(id);
       let outcome;
       try {
         outcome = await digestArchived(id);
@@ -5404,6 +5463,8 @@ export function apply(ctx, config = {}) {
   ROUTE.probeUrl = String(config?.localProbeUrl ?? 'http://127.0.0.1:11434').trim() || 'http://127.0.0.1:11434';
   ROUTE.localProvider = String(config?.localProvider ?? '').trim() || syncRefs.digestProvider || 'ollama';
   ROUTE.localModel = String(config?.localModel ?? '').trim() || syncRefs.digestModel;
+  ROUTE.timeoutMs = Number.isFinite(config?.digestTimeoutMs) ? Math.max(5_000, config.digestTimeoutMs) : 120_000;
+  ROUTE.cooldownMs = Number.isFinite(config?.digestCooldownMs) ? Math.max(10_000, config.digestCooldownMs) : 300_000;
   if (ROUTE.mode) note(`model-route mode=${ROUTE.mode} probe=${ROUTE.probeUrl} local=${ROUTE.localProvider}/${ROUTE.localModel || '（未配置）'}`);
   if (syncRefs.digestProvider && syncRefs.digestModel) {
     note('digest-model provider=' + syncRefs.digestProvider + ' model=' + syncRefs.digestModel + '（摘要单独用这个，省钱/离线）');
