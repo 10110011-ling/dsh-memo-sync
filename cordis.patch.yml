@@ -37,7 +37,7 @@
         # digestProvider: ollama       # 想省钱/离线就指向本地
         # digestModel: qwen2.5:7b
 
-        # ── 隐私口径（接 QQ 群之前必看）────────────────────
+        # ── 隐私口径（接群聊/多人频道之前必看）─────────────
         # privacyMode: 'arg'           # arg=按调用方声明（旧行为）；host=按会话强制
         # ownerSessions: ''            # host 模式的主人会话 id（逗号分隔或数组）
         # defaultAudience: 'group'     # 未声明时的默认受众

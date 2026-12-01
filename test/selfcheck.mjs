@@ -357,7 +357,8 @@ if (health.status === 0 && String(health.stdout).trim() === '200') {
   check('guard: 包装后调用照常返回且已修剪', v1.ok === true && !('oops' in v1), JSON.stringify(v1));
   check('guard: 重复包装是幂等的', again === wrapped && v2.ok === true, 'calls=' + calls);
 
-  check('guard: 15 个工具都声明了 output.schema', MEMO_TOOLS.length === 15 && MEMO_TOOLS.every((t) => t.output && t.output.schema), 'tools=' + MEMO_TOOLS.length);
+  // 加了工具就同步改这个数（v2.75 起 memo_supersede 是第 16 个）
+  check('guard: 16 个工具都声明了 output.schema', MEMO_TOOLS.length === 16 && MEMO_TOOLS.every((t) => t.output && t.output.schema), 'tools=' + MEMO_TOOLS.length);
 }
 
 // 11) 摘要模型解析：显式 > 配置 > 主模型（v2.73）
@@ -427,6 +428,49 @@ if (health.status === 0 && String(health.stdout).trim() === '200') {
 
   const p3 = readBodyPage(big, { cursor: p2.next });
   check('paging: 翻页能接上', p3.from === p2.to && p3.text.length > 0, JSON.stringify({ from: p3.from, to: p3.to }));
+}
+
+// 14) supersede：整条覆盖 + 备份（v2.75）
+{
+  const fs2 = await import('node:fs');
+  const os2 = await import('node:os');
+  const path2 = await import('node:path');
+  const { supersedeEntry } = await import('../index.js');
+
+  const dir = fs2.mkdtempSync(path2.join(os2.tmpdir(), 'memo-supersede-'));
+  const memoPath = path2.join(dir, 'MEMO.md');
+  const memoDir = path2.join(dir, 'memo');
+  fs2.mkdirSync(memoDir);
+  const put = (id, title, body, extra = '') =>
+    fs2.writeFileSync(path2.join(memoDir, id + '.md'), `---\ntitle: ${title}\n${extra}---\n\n# ${title}\n\n${body}\n`);
+  put('t1', '测试条目', '旧内容 A');
+  put('p1', '私密条目', '私密 B', 'visibility: private\n');
+  const opts = { memoPath, memoDir, root: dir };
+
+  const r1 = supersedeEntry({ ...opts, query: 't1', body: '新内容 C' });
+  const text = fs2.readFileSync(path2.join(memoDir, 't1.md'), 'utf8');
+  check('supersede: 整条覆盖成新正文', r1.ok && text.includes('新内容 C') && !text.includes('旧内容 A'), JSON.stringify(r1));
+  check('supersede: front-matter 记了 updated', /^updated: \d{4}-\d\d-\d\d$/m.test(text), text.split('\n').slice(0, 5).join('|'));
+  check('supersede: 旧内容留在备份里', !!r1.backup && fs2.existsSync(path2.join(dir, r1.backup)) && fs2.readFileSync(path2.join(dir, r1.backup), 'utf8').includes('旧内容 A'), String(r1.backup));
+
+  const r2 = supersedeEntry({ ...opts, query: 't1', body: '   ' });
+  check('supersede: 空正文拒绝', !r2.ok && r2.reason === 'body-empty', JSON.stringify(r2));
+
+  const r3 = supersedeEntry({ ...opts, query: '根本没有这条', body: 'x' });
+  check('supersede: 条目不存在', !r3.ok && r3.reason === 'no-entry', JSON.stringify(r3));
+
+  const r4 = supersedeEntry({ ...opts, query: 'p1', body: 'x', audience: 'group' });
+  check('supersede: 群聊不能覆盖私密条目', !r4.ok && r4.private === true, JSON.stringify(r4));
+
+  // 连改三次：备份名精确到秒，同一秒里也必须各留一份（曾经只到分钟，会覆盖掉上一份）
+  const backups = () => fs2.readdirSync(path2.join(dir, '.memo-bankups')).filter((n) => n.endsWith('.md'));
+  const before = backups().length;
+  for (let i = 0; i < 3; i += 1) supersedeEntry({ ...opts, query: 't1', body: '第 ' + i + ' 次' });
+  const list = backups().slice(before);
+  check('supersede: 连改三次留三份备份', list.length === 3 && new Set(list).size === 3, JSON.stringify(list));
+  check('supersede: 备份名带秒', list.every((n) => /T\d{6}(-\d+)?\.md$/.test(n)), JSON.stringify(list));
+
+  fs2.rmSync(dir, { recursive: true, force: true });
 }
 
 console.log(failed === 0 ? '\nALL PASS' : '\nFAILED ' + failed);

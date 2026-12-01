@@ -278,6 +278,16 @@ function stamp() {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
+/** 备份文件名：精确到秒；同一秒里连写两次就加 -2、-3，连改不能互相覆盖。 */
+function backupName(root, id) {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  const base = `${id}-${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+  let file = path.join(root, BANKUP_DIR, `${base}.md`);
+  for (let i = 2; fs.existsSync(file); i += 1) file = path.join(root, BANKUP_DIR, `${base}-${i}.md`);
+  return file;
+}
+
 function slugify(text) {
   return String(text ?? '')
     .trim()
@@ -1238,7 +1248,7 @@ export function editEntry(options = {}) {
   }
   const replace = String(options.replace ?? '');
   const root = options.root || path.dirname(memoPath);
-  const backupFile = path.join(root, BANKUP_DIR, `${entry.id}-${stamp().replace(/[: ]/g, '')}.md`);
+  const backupFile = backupName(root, entry.id);
   try {
     writeAtomic(backupFile, raw);
   } catch {}
@@ -1252,6 +1262,54 @@ export function editEntry(options = {}) {
     id: entry.id,
     title: entry.title,
     hits: 1,
+    backup: (path.relative(root, backupFile) || backupFile).replace(/\\/g, '/'),
+    bytesBefore: Buffer.byteLength(raw, 'utf8'),
+    bytesAfter: Buffer.byteLength(next, 'utf8'),
+    ...(pruned ? { prunedBackups: pruned } : {}),
+  };
+}
+
+/**
+ * 整条覆盖：用新事实替换旧内容，而不是"再追加一条更正"。
+ * 为什么需要：只追加会让旧结论继续被检索到，越攒越脏（"已在跑"和"已暂停"同时躺在一条里）。
+ * 行为：备份旧文件 → 重写正文 → front-matter 记 updated 日期；旧内容只在备份里，条目本身干净。
+ * shortcut: 只认 markdown 全文件；不合并、不 diff，覆盖就是覆盖。
+ */
+export function supersedeEntry(options = {}) {
+  const memoPath = options.memoPath || defaultMemoPath();
+  const memoDir = options.memoDir || defaultDirFor(memoPath);
+  const audience = String(options.audience ?? 'owner').toLowerCase() === 'group' ? 'group' : 'owner';
+  const entries = listEntries(memoDir);
+  const entry = resolveEntry(entries, options.query);
+  if (!entry) return { ok: false, found: false, changed: false, reason: 'no-entry' };
+  if (audience === 'group' && entry.visibility === 'private') {
+    return { ok: false, found: false, changed: false, private: true, id: entry.id, title: entry.title };
+  }
+  const body = String(options.body ?? '').trim();
+  if (!body) return { ok: false, found: true, changed: false, id: entry.id, title: entry.title, reason: 'body-empty' };
+
+  const raw = readIfExists(entry.file) ?? '';
+  const root = options.root || path.dirname(memoPath);
+  const backupFile = backupName(root, entry.id);
+  try { writeAtomic(backupFile, raw); } catch {}
+
+  // 保留原 front-matter 的其余键，只换 title / updated
+  const fmMatch = /^---\n([\s\S]*?)\n---\n?/.exec(raw);
+  const fmLines = (fmMatch?.[1] ?? '').split('\n').filter(Boolean);
+  const title = String(options.title ?? '').trim() || entry.title;
+  const today = new Date();
+  const ymd = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+  const kept = fmLines.filter((l) => !/^(title|updated)\s*:/.test(l));
+  const front = ['---', `title: ${title}`, ...kept, `updated: ${ymd}`, '---', ''].join('\n');
+  const next = `${front}# ${title}\n\n${body}\n`;
+  writeAtomic(entry.file, next);
+  const pruned = pruneBackups(root);
+  return {
+    ok: true,
+    found: true,
+    changed: true,
+    id: entry.id,
+    title,
     backup: (path.relative(root, backupFile) || backupFile).replace(/\\/g, '/'),
     bytesBefore: Buffer.byteLength(raw, 'utf8'),
     bytesAfter: Buffer.byteLength(next, 'utf8'),
@@ -1459,7 +1517,7 @@ const MEMO_APPEND = {
       text: { type: 'string', description: '一条要点，写成一句话。例如「停掉 SurfCore 桥接，开关在 ~/.dsh/surfcore/config.json 的 platforms.start.qq=false」。' },
       topic: { type: 'string', description: '写进哪一条明细：用目录里的 id（如 qq / todo / paths），或一个不存在的新主题名（会自动新建一条）。默认 changelog。' },
       layer: { type: 'string', description: '可选（仅新建条目时生效）：core / fact / skill / daily / emotion。写「她自己的感受、关系、没解决的事」用 emotion。' },
-      visibility: { type: 'string', description: '可选（仅新建条目时生效）：private = 只给主人看，memo_recall 的 audience="group" 会跳过它（接 QQ 群后用）。默认 shared。' },
+      visibility: { type: 'string', description: '可选（仅新建条目时生效）：private = 只给主人看，memo_recall 的 audience="group" 会跳过它（群聊/多人频道用）。默认 shared。' },
       tags: { type: 'string', description: '可选（仅新建条目时生效）：关键词，逗号分隔，便于 memo_recall 命中。' },
       scope: { type: 'string', description: '可选（仅新建条目时生效）：world / topic:名 / file:路径 / session:会话id。file: 开头的条目只在会话碰过该文件时优先召回。' },
       importance: { type: 'string', enum: ['high', 'normal'], description: '可选：high = 重要事件（行首标 ★，变更记录里一眼可分）；normal = 普通流水，默认。' },
@@ -1627,6 +1685,62 @@ const MEMO_EDIT = {
       ...(typeof r.bytesAfter === 'number' ? { bytesAfter: r.bytesAfter } : {}),
       sync: { ok: Boolean(s2.ok), changed: Boolean(s2.changed), ...(typeof s2.agentsBytes === 'number' ? { agentsBytes: s2.agentsBytes } : {}) },
     };
+  },
+};
+
+const MEMO_SUPERSEDE = {
+  name: 'memo_supersede',
+  description:
+    '整条覆盖一条记忆：用现在的事实替换旧内容（不是再追加一条更正）。改前自动备份到 .memo-bankups/，旧内容只在备份里，条目本身保持干净。适合「状态变了」「结论被推翻」这类——追加会让"已停止"和"已在跑"同时留在同一条里，检索到哪个都像真的。',
+  parameters: {
+    type: 'object',
+    properties: {
+      query: { type: 'string', description: '条目 id、序号或关键词。' },
+      title: { type: 'string', description: '新标题（省略 = 保留原标题）。' },
+      body: { type: 'string', description: '新正文（markdown，省略标题行）；会整体替换旧正文。' },
+      audience: { type: 'string', description: 'owner（默认）/ group（组模式拒绝私密条目）。' },
+    },
+    required: ['query', 'body'],
+    additionalProperties: false,
+  },
+  output: {
+    schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        ok: { type: 'boolean' },
+        found: { type: 'boolean' },
+        changed: { type: 'boolean' },
+        id: { type: 'string' },
+        title: { type: 'string' },
+        reason: { type: 'string' },
+        backup: { type: 'string' },
+        bytesBefore: { type: 'number' },
+        bytesAfter: { type: 'number' },
+      },
+    },
+    render: (_args, v) => {
+      if (!v?.ok) {
+        const why = v?.reason === 'no-entry' ? '没找到这条' : v?.reason === 'body-empty' ? 'body 不能为空' : v?.reason || '没改成';
+        return [{ type: 'text', text: why }];
+      }
+      return [{ type: 'text', text: `已覆盖 ${v.id}（${v.bytesBefore} → ${v.bytesAfter} B），旧内容备份在 ${v.backup}` }];
+    },
+  },
+  async execute(args, exec) {
+    const r = supersedeEntry({
+      query: args?.query,
+      title: args?.title,
+      body: args?.body,
+      memoPath: syncRefs.memoPath,
+      memoDir: syncRefs.memoDir,
+      audience: resolveAudience(args, exec),
+    });
+    if (!r.ok) return { ok: false, found: r.found !== false, changed: false, ...(r.id ? { id: r.id } : {}), ...(r.reason ? { reason: r.reason } : {}) };
+    syncOnce({ memoPath: syncRefs.memoPath, memoDir: syncRefs.memoDir, agentsPath: syncRefs.agentsPath, maxBytes: syncRefs.maxBytes });
+    // 只回 schema 里有的字段（多一个宿主就判 invalid）
+    const { prunedBackups, ...out } = r;
+    return out;
   },
 };
 
@@ -3223,7 +3337,7 @@ export function recallByCue({ memoDir, archiveDir, cue, limit = 3, includeArchiv
 const MEMO_RECALL = {
   name: 'memo_recall',
   description:
-    '按线索（人 / 时间 / 地点 / 话题 / 「那件事」）找回相关记忆：先查明细（标题、关键词、正文），再去 .memo-archive/ 原话里找带出处的片段。两段式：全部关键词命中记 exact，只命中一部分记 fallback（如实标注，不假装命中）；7 天内推过的条目默认不再出现。audience="group" 时只返回 shared 条目、且不翻原话（接 QQ 群后用）。只返回少量候选，不整段倒出。',
+    '按线索（人 / 时间 / 地点 / 话题 / 「那件事」）找回相关记忆：先查明细（标题、关键词、正文），再去 .memo-archive/ 原话里找带出处的片段。两段式：全部关键词命中记 exact，只命中一部分记 fallback（如实标注，不假装命中）；7 天内推过的条目默认不再出现。audience="group" 时只返回 shared 条目、且不翻原话（群聊/多人频道用）。只返回少量候选，不整段倒出。',
   parameters: {
     type: 'object',
     properties: {
@@ -5467,6 +5581,6 @@ export function apply(ctx, config = {}) {
   });
 }
 
-export const MEMO_TOOLS = [MEMO_APPEND, MEMO_EDIT, MEMO_READ, MEMO_LIST, MEMO_ARCHIVE, MEMO_STAR, MEMO_RECALL, MEMO_SYNC, MEMO_DIGEST, MEMO_DIARY, MEMO_LINT, MEMO_BOARD, MEMO_PICK, MEMO_WEIGHTS, MEMO_INDEX];
+export const MEMO_TOOLS = [MEMO_APPEND, MEMO_EDIT, MEMO_SUPERSEDE, MEMO_READ, MEMO_LIST, MEMO_ARCHIVE, MEMO_STAR, MEMO_RECALL, MEMO_SYNC, MEMO_DIGEST, MEMO_DIARY, MEMO_LINT, MEMO_BOARD, MEMO_PICK, MEMO_WEIGHTS, MEMO_INDEX];
 
 export default apply;
