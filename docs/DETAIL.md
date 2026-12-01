@@ -83,7 +83,7 @@ AGENTS.md 每个会话都注入，写坏了代价最高。所以同步不是「�
 - **注入有预算**：目录页超过 `maxBytes`（默认 8 KB）时整条跳过，优先保留最新的条目，末尾**列出没注入的 id**（v2.69.1 起，直接 `memo_read <id>` 取）——不是坏了，是装不下。
 - **摘要质量取决于模型**：长会话（十几万字符）可能撞输出预算，日志里是 `digest-budget-wall`；原话导出排在调模型之前，模型挂了不丢原文。
 - **摘要不自动触发**：`autoDigest` 的 `archive` 模式只认「会话归档」；会话一直开着就不会有当天纪要，除非手动 `memo_digest` 或改成 `idle` 模式。
-- **本地/在线自动切换（v2.76）**：`modelRoute: auto` 每 30s 探一次本地 ollama（`/api/tags`，1.5s 超时）；本地挂了只让 owner 内容降级在线，`audience=group` 的内容永远不出本机、本地不可用就跳过。日志里看 `route route=…` / `route-blocked reason=…` / `route-fallback`。
+- **本地/在线自动切换（v2.76）**：`modelRoute: auto` 每 30s 探一次本地 ollama（`/api/tags`，1.5s 超时）；本地挂了只让 owner 内容降级在线，`audience=group`（非本人来源）的内容永远不出本机、本地不可用就跳过。日志里看 `route route=…` / `route-blocked reason=…` / `route-fallback`。
 - **日志与段索引维护（v2.76.3）**：`memo-sync.log` 超过 `logMaxBytes`（默认 2 MB）自动轮转到 `.1`，只留一代；空闲维护每 10 分钟顺手修一次过期的段索引（`index-healed=N`），`memo_index status` 不会再长期显示脏。
 - **看门狗与备份顺序（v2.76.1/v2.76.2）**：单次模型调用超过 `digestTimeoutMs`（默认 120s）就 abort 请求（provider 认 `options.signal`，会断开 HTTP，ollama 随即停止生成）并抛 `model-timeout`，落在失败分支（owner 切在线、group 退避重试）；随后本地路由冷却 `digestCooldownMs`（默认 5 分钟，日志 `route-cooling`）。归档轮询改成两段：先把本轮所有待摘要会话的原话导出（幂等），再逐个摘要——模型卡死只丢纪要，不丢原话。
 - **手记与在场只服务单机**：接群聊/多人频道之前必须先把 `privacyMode` 切成 `host` 并配白名单，否则私密只靠调用方自觉。

@@ -42,7 +42,7 @@
         # localProbeUrl: 'http://127.0.0.1:11434'
         # localProvider: ollama        # 默认沿用 digestProvider
         # localModel: qwen2.5:7b-instruct  # 默认沿用 digestModel
-        # 硬规则：audience=group（群聊/多人）的内容永不出本机，本地不可用就跳过
+        # 硬规则：audience=group（非本人来源）的内容永不出本机，本地不可用就跳过
 
         # ── 隐私口径（接群聊/多人频道之前必看）─────────────
         # privacyMode: 'arg'           # arg=按调用方声明（旧行为）；host=按会话强制
