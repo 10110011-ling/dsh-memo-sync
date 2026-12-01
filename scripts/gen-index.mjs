@@ -9,12 +9,12 @@ const index = {
     {
       name: pkg.name,
       title: '记忆（memo-sync）',
-      description: '目录式长期记忆：一条记忆一个 markdown 文件，只把分层目录注入 AGENTS.md；带原话归档、按线索召回、跨会话在场与 3D 星图。默认不调用模型。',
+      description: '目录式长期记忆：一条记忆一个 markdown 文件，只把分层目录注入 AGENTS.md；原话归档、按线索召回、跨会话在场、3D 星图。摘要模型可在本地模型与在线 API 间自动切换，群聊内容永不外发；默认不调用模型。',
       icon: 'https://raw.githubusercontent.com/10110011-ling/dsh-memo-sync/main/icon.png',
       author: pkg.author,
       homepage: 'https://github.com/10110011-ling/dsh-memo-sync#readme',
       repository: { url: 'https://github.com/10110011-ling/dsh-memo-sync' },
-      keywords: ['memory', 'memo', 'context', 'archive'],
+      keywords: ['memory', 'memo', 'context', 'archive', 'local-model', 'privacy'],
       versions: [
         { version: pkg.version, publishTimestamp: Math.floor(Date.now() / 1000), source: { type: 'npm' } },
       ],
