@@ -824,5 +824,35 @@ if (health.status === 0 && String(health.stdout).trim() === '200') {
   fs.rmSync(rootB, { recursive: true, force: true });
 }
 
+// 14) P0 归属三档：owner / shared / group:<群号>
+{
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'memo-aud-'));
+  process.env.DSH_MEMO_LOG = path.join(root, 'memo.log');
+  const dir = path.join(root, '备忘录');
+  fs.mkdirSync(dir, { recursive: true });
+  const m = await import('../index.js');
+  const ctx = { inject() {}, on() {}, tool() {}, effect() {}, logger: { info() {}, warn() {} }, setInterval() {}, onDispose() {} };
+  m.apply(ctx, { memoDir: dir, memoPath: path.join(root, '备忘录.md'), agentsPath: path.join(root, 'AGENTS.md') });
+  const T = Object.fromEntries(m.MEMO_TOOLS.map((t) => [t.name, t]));
+  const exec = { sessionId: 'abcd1234' };
+  await T.memo_append.execute({ text: '只给主人看的事', topic: '主人事', audienceTag: 'owner' }, exec);
+  await T.memo_append.execute({ text: '可以公开的事', topic: '公开事', audienceTag: 'shared' }, exec);
+  await T.memo_append.execute({ text: '一群的事', topic: '一群事', audienceTag: 'group:111' }, exec);
+  await T.memo_append.execute({ text: '默认的事', topic: '默认事' }, exec);
+  const g = (q, group) => T.memo_read.execute({ query: q, audience: 'group', group }, exec);
+  check('归属: owner 条目群聊读不到', (await g('主人事', '111')).found === false);
+  check('归属: shared 条目群聊能读', (await g('公开事', '111')).found === true);
+  check('归属: 本群条目本群能读', (await g('一群事', '111')).found === true);
+  check('归属: 别的群读不到本群条目', (await g('一群事', '222')).found === false);
+  check('归属: 不传 tag 保持旧行为（群可读）', (await g('默认事', '111')).found === true);
+  check('归属: owner 场景全都能读', (await T.memo_read.execute({ query: '主人事' }, exec)).found === true);
+  const listed = await T.memo_list.execute({ audience: 'group', group: '111' }, exec);
+  const ids = (listed.entries ?? []).map((e) => e.id);
+  check('归属: group 列表按归属过滤', ids.includes('公开事') && ids.includes('一群事') && !ids.includes('主人事'), JSON.stringify(ids));
+  const rec = await T.memo_recall.execute({ cue: '只给主人看', audience: 'group', group: '111' }, exec);
+  check('归属: group 召回不泄露 owner', !(rec.entries ?? []).some((e) => e.id === '主人事'));
+  fs.rmSync(root, { recursive: true, force: true });
+}
+
 console.log(failed === 0 ? '\nALL PASS' : '\nFAILED ' + failed);
 process.exit(failed === 0 ? 0 : 1);

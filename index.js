@@ -58,12 +58,29 @@ const LAYERS = {
   emotion: { rank: 4, staleDays: 14 },
 };
 
+function audienceTagOf(data) {
+  const raw = String(data?.audience ?? '').trim().toLowerCase();
+  if (raw === 'owner' || raw === 'shared') return raw;
+  if (/^group:.+$/.test(raw)) return raw;
+  // 老字段兼容：private 视为 owner，其余仍按 shared（保持旧行为，不把老条目突然藏起来）
+  return String(data?.visibility ?? '').trim().toLowerCase() === 'private' ? 'owner' : 'shared';
+}
+
+/** 这条记忆能不能在当前场景读：owner 全读；group 只读 shared 或本群的；没有 group 上下文就读不到 group 条目。 */
+export function canRead(entry, audience, group = '') {
+  const tag = entry?.audienceTag || 'shared';
+  if (tag === 'shared') return true;
+  if (audience !== 'group') return true; // owner 场景：全部可读
+  if (tag === 'owner') return false;
+  if (tag.startsWith('group:')) return group && tag === 'group:' + group;
+  return false;
+}
 function layerOf(raw) {
   const k = String(raw ?? '').trim().toLowerCase();
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.76.25+ship';
+const BUILD = '2.76.26+ship';
 
 export const inject = ['tools'];
 
@@ -387,6 +404,8 @@ export function listEntries(memoDir) {
       order: 999,
       layer: 'insight',
       visibility: String(idata.visibility || '').trim().toLowerCase() === 'private' ? 'private' : 'shared',
+      audienceTag: audienceTagOf(idata),
+      source: String(idata.source || '').trim(),
       scope: String(idata.scope || '').trim(),
       bytes: ist.size,
       mtime: ist.mtimeMs,
@@ -416,6 +435,8 @@ export function listEntries(memoDir) {
       order: Number.isFinite(Number(data.order)) && data.order !== '' ? Number(data.order) : 999,
       layer: layerOf(data.layer),
       visibility: String(data.visibility || '').trim().toLowerCase() === 'private' ? 'private' : 'shared',
+      audienceTag: audienceTagOf(data),
+      source: String(data.source || '').trim(),
       scope: String(data.scope || '').trim(),
       bytes: st.size,
       mtime: st.mtimeMs,
@@ -1029,6 +1050,10 @@ export function appendMemo(options = {}) {
   const visibility = String(options.visibility || '').toLowerCase() === 'private' ? 'private' : '';
   const tags = String(options.tags ?? '').trim();
   const scope = String(options.scope ?? '').trim();
+  // 归属三档：owner / shared / group:<群号>；没写就按 visibility（private→owner，其余 shared）保持旧行为
+  const rawAud = String(options.audienceTag ?? '').trim().toLowerCase();
+  const audienceTag = rawAud === 'owner' || rawAud === 'shared' || /^group:.+$/.test(rawAud) ? rawAud : visibility === 'private' ? 'owner' : 'shared';
+  const source = String(options.source ?? '').trim().slice(0, 32);
   // 事件分重要/不重要：important（或 importance=high）落成行首的 ★，普通事件不带标记。
   const important = String(options.importance ?? '').toLowerCase() === 'high' || options.important === true;
   // 正文自己已经以 ★ 开头时不再重复加星，避免「★ 时间 ★ 内容」
@@ -1062,7 +1087,7 @@ export function appendMemo(options = {}) {
     const effLayer = insight ? 'insight' : layer;
     const title = insight ? insight[1].trim() : rawTopic;
     if (insight) fs.mkdirSync(path.join(memoDir, '认识'), { recursive: true });
-    const front = ['---', `id: ${id}`, `title: ${title}`, `tags: ${tags}`, `order: ${entries.length + 1}`, ...(effLayer ? [`layer: ${effLayer}`] : []), ...(visibility ? ['visibility: private'] : []), ...(scope ? ['scope: ' + scope] : []), '---', '', `# ${title}`, ''].join('\n');
+    const front = ['---', `id: ${id}`, `title: ${title}`, `tags: ${tags}`, `order: ${entries.length + 1}`, ...(effLayer ? [`layer: ${effLayer}`] : []), ...(visibility ? ['visibility: private'] : []), `audience: ${audienceTag}`, ...(source ? [`source: ${source}`] : []), ...(scope ? ['scope: ' + scope] : []), '---', '', `# ${title}`, ''].join('\n');
     writeAtomic(file, `${front}\n${bullet}\n`);
     created = true;
     entry = { id, file, title: rawTopic, tags: [] };
@@ -1079,12 +1104,12 @@ export function appendMemo(options = {}) {
       .filter(Boolean)
       .slice(-4);
     if (tail.includes(`${mark}${flat}`)) {
-      return { ok: true, memoPath, memoDir, mode: 'index', id: entry.id, title: entry.title, file: entry.file, created: false, skipped: true, important, appended: bullet };
+      return { ok: true, memoPath, memoDir, mode: 'index', id: entry.id, title: entry.title, file: entry.file, created: false, skipped: true, important, appended: bullet, audience: entry.audienceTag || 'shared' };
     }
     writeAtomic(entry.file, raw.replace(/\s*$/, '') + `\n\n${bullet}\n`);
   }
 
-  return { ok: true, memoPath, memoDir, mode: 'index', id: entry.id, title: entry.title, file: entry.file, created, skipped: false, important, appended: bullet };
+  return { ok: true, memoPath, memoDir, mode: 'index', id: entry.id, title: entry.title, file: entry.file, created, skipped: false, important, appended: bullet, audience: created ? audienceTag : entry.audienceTag || 'shared' };
 }
 
 // ---------------------------------------------------------------- 手记（v2.67）
@@ -1258,13 +1283,13 @@ export function readEntry(options = {}) {
   }
   const entries = listEntries(memoDir);
   const entry = resolveEntry(entries, options.query);
-  if (entry && audience === 'group' && entry.visibility === 'private') {
+  if (entry && !canRead(entry, audience, options.group)) {
     return { ok: false, found: false, private: true, id: entry.id, title: entry.title };
   }
   if (!entry) {
     // 退役条目：_archive/ 里不再进目录，但按 id 仍能读（遗忘 ≠ 删除）
     const retired = resolveEntry(listEntries(path.join(memoDir, ARCHIVE_SUBDIR)), options.query);
-    if (retired && audience === 'group' && retired.visibility === 'private') {
+    if (retired && !canRead(retired, audience, options.group)) {
       return { ok: false, found: false, private: true, id: retired.id, title: retired.title };
     }
     if (retired) {
@@ -1300,7 +1325,7 @@ export function editEntry(options = {}) {
     const c = candidateEntries(memoDir, entries, options.query);
     return { ok: false, found: false, changed: false, reason: 'no-entry', ...(c.length ? { candidates: c } : {}) };
   }
-  if (audience === 'group' && entry.visibility === 'private') {
+  if (!canRead(entry, audience, options.group)) {
     return { ok: false, found: false, changed: false, private: true, id: entry.id, title: entry.title };
   }
   const find = String(options.find ?? '');
@@ -1364,7 +1389,7 @@ export function supersedeEntry(options = {}) {
     const c = candidateEntries(memoDir, entries, options.query);
     return { ok: false, found: false, changed: false, reason: 'no-entry', ...(c.length ? { candidates: c } : {}) };
   }
-  if (audience === 'group' && entry.visibility === 'private') {
+  if (!canRead(entry, audience, options.group)) {
     return { ok: false, found: false, changed: false, private: true, id: entry.id, title: entry.title };
   }
   const body = String(options.body ?? '').trim();
@@ -1427,11 +1452,12 @@ export function pruneBackups(root, maxAgeMs = 30 * 86400000) {
  */
 function readArchiveEntry(query, audience = 'owner', cursor) {
   const q = String(query ?? '').trim();
+  const m = /^(?:\.memo-archive|原文)(?:\/(.*))?$/i.exec(q);
+  // 只有真的在读「原文」入口时才拦 group；之前放在最前面，导致群模式下所有 memo_read 都被当成私密
+  if (!m) return null;
   if (String(audience).toLowerCase() === 'group') {
     return { ok: false, found: false, private: true, reason: 'group 模式不读原文归档' };
   }
-  const m = /^(?:\.memo-archive|原文)(?:\/(.*))?$/i.exec(q);
-  if (!m) return null;
   const dir = path.join(syncRefs.root, ARCHIVE_DIR);
   let sessions = [];
   try {
@@ -1598,7 +1624,8 @@ const MEMO_APPEND = {
       text: { type: 'string', description: '一条要点，写成一句话。例如「停掉 SurfCore 桥接，开关在 ~/.dsh/surfcore/config.json 的 platforms.start.qq=false」。' },
       topic: { type: 'string', description: '写进哪一条明细：用目录里的 id（如 qq / todo / paths），或一个不存在的新主题名（会自动新建一条）。默认 changelog。' },
       layer: { type: 'string', description: '可选（仅新建条目时生效）：core / fact / skill / daily / emotion。写「她自己的感受、关系、没解决的事」用 emotion。' },
-      visibility: { type: 'string', description: '可选（仅新建条目时生效）：private = 只给主人看，memo_recall 的 audience="group" 会跳过它（多人场景用）。默认 shared。' },
+      visibility: { type: 'string', description: '可选（仅新建条目时生效）：private = 只给主人看（等价 audience: owner）。新代码建议用 audienceTag。' },
+      audienceTag: { type: 'string', description: '可选（仅新建条目时生效）：owner = 只有主人能读；shared = 任何场景都能读；group:<群号> = 只属于那个群。不传就按 visibility（private→owner，否则 shared）保持旧行为。' },
       tags: { type: 'string', description: '可选（仅新建条目时生效）：关键词，逗号分隔，便于 memo_recall 命中。' },
       scope: { type: 'string', description: '可选（仅新建条目时生效）：world / topic:名 / file:路径 / session:会话id。file: 开头的条目只在会话碰过该文件时优先召回。' },
       importance: { type: 'string', enum: ['high', 'normal'], description: '可选：high = 重要事件（行首标 ★，变更记录里一眼可分）；normal = 普通流水，默认。' },
@@ -1614,6 +1641,7 @@ const MEMO_APPEND = {
         ok: { type: 'boolean' },
         id: { type: 'string' },
         title: { type: 'string' },
+        audience: { type: 'string' },
         created: { type: 'boolean' },
         skipped: { type: 'boolean' },
         importance: { type: 'string' },
@@ -1643,8 +1671,8 @@ const MEMO_APPEND = {
       return [{ type: 'text', text: `${tag}${where}（${value.title}）\n${value.appended}\n${syncText}` }];
     },
   },
-  async execute(args) {
-    const written = appendMemo({ text: args?.text, topic: args?.topic, layer: args?.layer, tags: args?.tags, visibility: args?.visibility, scope: args?.scope, importance: args?.importance, memoPath: syncRefs.memoPath, memoDir: syncRefs.memoDir });
+  async execute(args, exec) {
+    const written = appendMemo({ text: args?.text, topic: args?.topic, layer: args?.layer, tags: args?.tags, visibility: args?.visibility, scope: args?.scope, importance: args?.importance, audienceTag: args?.audienceTag, source: String(exec?.sessionId ?? '').slice(0, 8), memoPath: syncRefs.memoPath, memoDir: syncRefs.memoDir });
     const s = syncOnce({
       memoPath: syncRefs.memoPath,
       memoDir: syncRefs.memoDir,
@@ -1657,6 +1685,7 @@ const MEMO_APPEND = {
       title: String(written.title ?? ''),
       created: Boolean(written.created),
       skipped: Boolean(written.skipped),
+      audience: String(written.audience ?? ''),
       importance: written.important ? 'high' : 'normal',
       appended: String(written.appended ?? ''),
       memoPath: String(written.memoPath ?? ''),
@@ -1747,6 +1776,7 @@ const MEMO_EDIT = {
       memoPath: syncRefs.memoPath,
       memoDir: syncRefs.memoDir,
       audience,
+      group: args?.group,
     });
     if (!r.ok) {
       return {
@@ -1838,6 +1868,7 @@ const MEMO_SUPERSEDE = {
       memoPath: syncRefs.memoPath,
       memoDir: syncRefs.memoDir,
       audience: resolveAudience(args, exec),
+      group: String(args?.group ?? ''),
     });
     if (!r.ok) return { ok: false, found: r.found !== false, changed: false, ...(r.id ? { id: r.id } : {}), ...(r.reason ? { reason: r.reason } : {}), query: String(args?.query ?? ''), ...(r.candidates ? { candidates: r.candidates } : {}) };
     syncOnce({ memoPath: syncRefs.memoPath, memoDir: syncRefs.memoDir, agentsPath: syncRefs.agentsPath, maxBytes: syncRefs.maxBytes });
@@ -1936,7 +1967,7 @@ const MEMO_READ = {
     const audience = resolveAudience(args, exec);
     const cursor = typeof args?.cursor === 'string' && args.cursor.trim() ? args.cursor.trim() : undefined;
     const archive = readArchiveEntry(args?.query, audience, cursor);
-    const r = archive ?? readEntry({ query: args?.query, memoPath: syncRefs.memoPath, memoDir: syncRefs.memoDir, audience, cursor });
+    const r = archive ?? readEntry({ query: args?.query, memoPath: syncRefs.memoPath, memoDir: syncRefs.memoDir, audience, group: args?.group, cursor });
     if (r?.private) {
       return { ok: false, found: false, private: true };
     }
@@ -2004,6 +2035,7 @@ const MEMO_LIST = {
               tags: { type: 'array', items: { type: 'string' } },
               bytes: { type: 'number' },
               private: { type: 'boolean' },
+              audience: { type: 'string' },
             },
           },
         },
@@ -2026,7 +2058,7 @@ const MEMO_LIST = {
     const matched = q
       ? all.filter((e) => e.id.toLowerCase().includes(q) || e.title.toLowerCase().includes(q) || e.tags.some((t) => t.toLowerCase().includes(q)))
       : all;
-    const visible = audience === 'group' ? matched.filter((e) => e.visibility !== 'private') : matched;
+    const visible = matched.filter((e) => canRead(e, audience, args?.group));
     // 分页：条目多了不能一次倒出来（1000 条会把上下文塞爆）
     const limit = Math.min(500, Math.max(1, Number(args?.limit) > 0 ? Math.floor(Number(args.limit)) : 100));
     const offset = Math.max(0, Number(args?.offset) > 0 ? Math.floor(Number(args.offset)) : 0);
@@ -2041,7 +2073,7 @@ const MEMO_LIST = {
       offset,
       ...(more > 0 ? { note: `还有 ${more} 条没列（共 ${visible.length} 条），用 offset=${offset + page.length} 继续翻。` } : {}),
       filteredPrivate: matched.length - visible.length,
-      entries: page.map((e) => ({ id: e.id, title: e.title, tags: e.tags, bytes: e.bytes, private: e.visibility === 'private' })),
+      entries: page.map((e) => ({ id: e.id, title: e.title, tags: e.tags, bytes: e.bytes, private: e.audienceTag === 'owner', audience: e.audienceTag })),
     };
   },
 };
@@ -3285,7 +3317,7 @@ function segMightMatch(tokens, queryTokens) {
   return false;
 }
 
-export function recallByCue({ memoDir, archiveDir, cue, limit = 3, includeArchive = true, includeRecent = false, mark = false, suppressDays = 7, audience = 'owner', speaker = 'any', files = [], sessionId = '' }) {
+export function recallByCue({ memoDir, archiveDir, cue, limit = 3, includeArchive = true, includeRecent = false, mark = false, suppressDays = 7, audience = 'owner', group = '', speaker = 'any', files = [], sessionId = '' }) {
   const toks = cueTokens(cue);
   if (!toks.length) return { entries: [], archive: [], scanned: 0, fallback: false, suppressed: [], filteredPrivate: 0, archiveSkipped: false };
 
@@ -3325,7 +3357,7 @@ export function recallByCue({ memoDir, archiveDir, cue, limit = 3, includeArchiv
     const hay = e.title + '\n' + e.tags.join(' ') + '\n' + body;
     const matched = toks.filter((t) => hay.includes(t));
     if (!matched.length) continue;
-    if (audience === 'group' && e.visibility === 'private') {
+    if (!canRead(e, audience, group)) {
       filteredPrivate += 1;
       continue;
     }
@@ -3657,6 +3689,7 @@ const MEMO_RECALL = {
       includeRecent: args?.includeRecent === true,
       mark: args?.mark === true,
       audience,
+      group: String(args?.group ?? ''),
       speaker,
     });
     return {
