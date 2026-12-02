@@ -86,7 +86,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.76.29+ship';
+const BUILD = '2.76.30+ship';
 
 export const inject = ['tools'];
 
@@ -5156,17 +5156,26 @@ const MEMO_DIGEST = {
       }
       if (!source.text || source.count <= 0) throw new Error("这个会话没有可归纳的消息（缓冲区和会话日志都是空的）");
       count = source.count;
-      const digested = await digestText(currentCtx, source.text, { ...autoCfg, audience: sessionAudience(sessionId) });
-      summary = digested.text;
-      if (!summary) throw new Error("模型没有返回内容");
-      mode = (fromLog ? "auto · 补记" : "auto") + (digested.chunks > 1 ? ` · ${digested.chunks} 段合并` : "");
-      if (!fromLog) markDigested(sessionId);
+      // 原话先落盘、再调模型：模型卡死/进程被杀时，原文不该跟着一起丢（借 dsh-sticky-memory「先落盘再摘要」）
       if (!entries) entries = (transcript.get(sessionId) ?? []).map((m) => ({ role: m.role, text: m.text }));
       let archive = null;
       try {
         archive = exportArchive(sessionId, entries);
       } catch (error) {
         note(`archive-export-failed session=${sessionId} ${String(error?.message ?? error).slice(0, 120)}`);
+      }
+      const digested = await digestText(currentCtx, source.text, { ...autoCfg, audience: sessionAudience(sessionId) });
+      summary = digested.text;
+      if (!summary) throw new Error("模型没有返回内容");
+      mode = (fromLog ? "auto · 补记" : "auto") + (digested.chunks > 1 ? ` · ${digested.chunks} 段合并` : "");
+      if (!fromLog) markDigested(sessionId);
+      // 上面已经先导出过；这里只兜底（例如 entries 是后面才补齐的）
+      if (!archive) {
+        try {
+          archive = exportArchive(sessionId, entries ?? []);
+        } catch (error) {
+          note(`archive-export-failed session=${sessionId} ${String(error?.message ?? error).slice(0, 120)}`);
+        }
       }
       noteText = digestNote(sessionId, count, archive);
     }
