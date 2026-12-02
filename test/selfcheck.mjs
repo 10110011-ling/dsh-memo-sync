@@ -39,6 +39,13 @@ else {
     ['正文+尾巴', '帮我看下端口\n\nTime sampled while preparing turn 3', undefined, '帮我看下端口'],
     ['正文引用标签', '我说过要保留 <system-reminder> 标签原样', undefined, '我说过要保留 <system-reminder> 标签原样'],
     ['普通句', '普通一句话', undefined, '普通一句话'],
+    // v2.76.28 借 dsh-sticky-memory：技能块/技能清单/ AGENTS 变更通知/后台任务通知/子 agent 转述都不是用户的话
+    ['技能块剥掉留正文', '<skill_content>技能正文</skill_content>\n真正的用户话', undefined, '真正的用户话'],
+    ['纯技能块整条丢', '<skill_content>技能正文</skill_content>', undefined, ''],
+    ['技能清单', '<available_skills>清单</available_skills>\n用户说的话', undefined, '用户说的话'],
+    ['AGENTS 变更通知', 'Updated instructions from: ~/.dsh/AGENTS.md\n\n# 本机环境约定', undefined, ''],
+    ['后台任务通知', 'background job bash-123 finished [status: failed]', undefined, ''],
+    ['子 agent 转述', 'Agent reviewer sent a message: 我看了', undefined, ''],
     // 2026-11-26 新增三类伪 user 消息
     ['审批策略通知', 'The user changed the approval policy from "ask the user for approval" to "never ask the user for approval".', 'user', ''],
     ['重复调用警告', 'Repeated tool call detected: - tool: job_output - consecutive_calls: 5', 'user', ''],

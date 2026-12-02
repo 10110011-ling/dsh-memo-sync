@@ -86,7 +86,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.76.27+ship';
+const BUILD = '2.76.28+ship';
 
 export const inject = ['tools'];
 
@@ -5389,7 +5389,21 @@ function stripInjectedContext(text, role) {
   // 免得把助手正文里引用这些字样（比如讨论这个 bug 时）一起删掉。
   // 2026-11-26 加：审批策略变更、重复调用警告、上下文压缩摘要（英文）。
   const isUser = role == null || role === 'user' || role === '用户';
+  // 技能正文/技能清单整块不是用户说的话（v2.76.28 借 dsh-sticky-memory 的清洗规则）
+  if (/<skill_content>[\s\S]*?<\/skill_content>/i.test(original) || /<available_skills>[\s\S]*?<\/available_skills>/i.test(original)) {
+    const left = original
+      .replace(/<skill_content>[\s\S]*?<\/skill_content>/gi, ' ')
+      .replace(/<available_skills>[\s\S]*?<\/available_skills>/gi, ' ')
+      .replace(/^Updated instructions from[\s\S]*$/im, ' ')
+      .trim();
+    if (!left) return '';
+    return left;
+  }
   if (isUser) {
+    if (/^Updated instructions from\b/i.test(head)) return '';
+    if (/^background job\b/i.test(head) || /^The background job\b/i.test(head) || /^Job\s+[\w-]+\s+finished/i.test(head)) return '';
+    if (/^Agent\s+\S+\s+sent a message:/i.test(head)) return '';
+    if (/^Current runtime context\./i.test(head) || /^This snapshot supersedes/i.test(head)) return '';
     if (/^The user changed the approval policy\b/i.test(head)) return '';
     if (/^Repeated tool call detected\b/i.test(head)) return '';
     if (/^You are repeating the exact same tool call\b/i.test(head)) return '';
