@@ -569,7 +569,8 @@ if (health.status === 0 && String(health.stdout).trim() === '200') {
 
 // 5) 真跑一次轮转：造个假摘要把 24KB 撑爆，看新文件头还带不带 private
 {
-  const { appendDigest } = await import('../index.js');
+  const { __internals } = await import('../index.js');
+  const { appendDigest } = __internals;
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'memo-digest-'));
   const file = path.join(d, '对话摘要.md');
   const legacy = '---\nid: 对话摘要\ntitle: 对话摘要\ntags: 对话, 摘要\norder: 20\n---\n\n# 对话摘要\n\n## 旧段\n\n' + '甲'.repeat(300);

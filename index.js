@@ -63,7 +63,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.76.10+digest-rotate-test';
+const BUILD = '2.76.11+internals-seam';
 
 export const inject = ['tools'];
 
@@ -4660,7 +4660,7 @@ function readTier(memoDir, name, cursor) {
 }
 
 
-export function appendDigest(memoDir, summary, meta) {
+function appendDigest(memoDir, summary, meta) {
   const file = path.join(memoDir, DIGEST_FILE);
   let head = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : DIGEST_HEADER;
   // 旧版本轮转出来的文件头没有 visibility，补一次，避免摘要掉成多人可读
@@ -5866,5 +5866,12 @@ export function apply(ctx, config = {}) {
 }
 
 export const MEMO_TOOLS = [MEMO_APPEND, MEMO_EDIT, MEMO_SUPERSEDE, MEMO_READ, MEMO_LIST, MEMO_ARCHIVE, MEMO_STAR, MEMO_RECALL, MEMO_SYNC, MEMO_DIGEST, MEMO_DIARY, MEMO_LINT, MEMO_BOARD, MEMO_PICK, MEMO_WEIGHTS, MEMO_INDEX];
+
+/**
+ * 给 test/selfcheck.mjs 用的内部句柄——**不是公开 API**，签名随实现改，别在别的插件里 import。
+ * 真实调用方只有摘要流水线；要测轮转就从这个口子拿，别把 appendDigest 直接导出成具名符号。
+ * @internal
+ */
+export const __internals = { appendDigest };
 
 export default apply;
