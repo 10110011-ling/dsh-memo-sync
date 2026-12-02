@@ -86,7 +86,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.76.28+ship';
+const BUILD = '2.76.29+ship';
 
 export const inject = ['tools'];
 
@@ -519,9 +519,32 @@ function readSoul(memoDir) {
 // ---------------------------------------------------------------- 召回计权（v2.5）
 const STATS_FILE = '_stats.json';
 
+/**
+ * 读 JSON；解析失败就把坏文件改名成 .corrupt-<ts> 留证据，再返回兜底值。
+ * 以前这几处都是静默 catch 返回空——数据坏了没人知道，只表现为「记忆突然少了」。
+ */
+function readJsonSafe(file, fallback, label) {
+  let raw = null;
+  try {
+    raw = fs.readFileSync(file, 'utf8');
+  } catch {
+    return fallback;
+  }
+  try {
+    return JSON.parse(raw);
+  } catch {
+    let saved = '';
+    try {
+      saved = file + '.corrupt-' + Date.now();
+      fs.renameSync(file, saved);
+    } catch {}
+    note('WARN json-corrupt ' + label + ' file=' + path.basename(file) + (saved ? ' saved=' + path.basename(saved) : ' rename-failed'));
+    return fallback;
+  }
+}
 function readStats(memoDir) {
   try {
-    const j = JSON.parse(readIfExists(path.join(memoDir, STATS_FILE)) ?? '{}');
+    const j = readJsonSafe(path.join(memoDir, STATS_FILE), {}, 'stats');
     return j && typeof j === 'object' ? j : {};
   } catch {
     return {};
@@ -580,7 +603,7 @@ let presenceLastWrite = 0;
 
 function readPresence(memoDir) {
   try {
-    const j = JSON.parse(readIfExists(path.join(memoDir, PRESENCE_FILE)) ?? '{}');
+    const j = readJsonSafe(path.join(memoDir, PRESENCE_FILE), {}, 'presence');
     return j && typeof j === 'object' ? j : {};
   } catch {
     return {};
@@ -639,7 +662,7 @@ function resolveBuiltAt(memoDir, entries) {
   const fp = fingerprint(entries);
   let state = null;
   try {
-    state = JSON.parse(readIfExists(stateFile) ?? 'null');
+    state = readJsonSafe(stateFile, null, 'state');
   } catch {
     state = null;
   }
@@ -3024,7 +3047,7 @@ const TOUCH_FILE = '_touch.json';
 
 function readTouch(memoDir) {
   try {
-    const j = JSON.parse(readIfExists(path.join(memoDir, TOUCH_FILE)) ?? '{}');
+    const j = readJsonSafe(path.join(memoDir, TOUCH_FILE), {}, 'touch');
     return j && typeof j === 'object' ? j : {};
   } catch {
     return {};
@@ -3301,7 +3324,7 @@ export function segIndexStatus(memoDir, archiveDir) {
 
 function readSegIndex(memoDir) {
   try {
-    const j = JSON.parse(readIfExists(path.join(memoDir, SEG_INDEX_FILE)) ?? '{}');
+    const j = readJsonSafe(path.join(memoDir, SEG_INDEX_FILE), {}, 'segidx');
     return j && typeof j.files === 'object' ? j : { v: 1, files: {} };
   } catch {
     return { v: 1, files: {} };

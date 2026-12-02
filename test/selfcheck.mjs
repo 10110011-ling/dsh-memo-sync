@@ -864,5 +864,28 @@ if (health.status === 0 && String(health.stdout).trim() === '200') {
   fs.rmSync(root, { recursive: true, force: true });
 }
 
+// 15) 损坏的 JSON 要留证据（改名 .corrupt-*），不能静默当空
+{
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'memo-corrupt-'));
+  process.env.DSH_MEMO_LOG = path.join(root, 'memo.log');
+  const dir = path.join(root, '备忘录');
+  fs.mkdirSync(dir, { recursive: true });
+  const m = await import('../index.js');
+  const ctx = { inject() {}, on() {}, tool() {}, effect() {}, logger: { info() {}, warn() {} }, setInterval() {}, onDispose() {} };
+  m.apply(ctx, { memoDir: dir, memoPath: path.join(root, '备忘录.md'), agentsPath: path.join(root, 'AGENTS.md') });
+  const T = Object.fromEntries(m.MEMO_TOOLS.map((t) => [t.name, t]));
+  await T.memo_append.execute({ text: '一条普通记忆', topic: '普通' }, { sessionId: 'abcd1234' });
+  fs.writeFileSync(path.join(dir, '_stats.json'), '{ 这不是 JSON');
+  const rec = await T.memo_recall.execute({ cue: '一条普通记忆' }, { sessionId: 'abcd1234' });
+  const corrupt = fs.readdirSync(dir).filter((f) => f.startsWith('_stats.json.corrupt-'));
+  check('损坏 JSON: 不抛错、照常召回', Array.isArray(rec.entries) && corrupt.length === 1, JSON.stringify({ corrupt, ok: rec.ok }));
+  const log = fs.readFileSync(path.join(root, 'memo.log'), 'utf8');
+  check('损坏 JSON: 日志留了 WARN', /WARN json-corrupt stats/.test(log));
+  fs.writeFileSync(path.join(dir, '_touch.json'), 'oops');
+  const board = await T.memo_board.execute({}, { sessionId: 'abcd1234' });
+  check('损坏 JSON: 看板也不炸', board.ok === true && fs.readdirSync(dir).some((f) => f.startsWith('_touch.json.corrupt-')));
+  fs.rmSync(root, { recursive: true, force: true });
+}
+
 console.log(failed === 0 ? '\nALL PASS' : '\nFAILED ' + failed);
 process.exit(failed === 0 ? 0 : 1);
