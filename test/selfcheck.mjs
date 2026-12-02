@@ -681,5 +681,27 @@ if (health.status === 0 && String(health.stdout).trim() === '200') {
   fs.rmSync(root, { recursive: true, force: true });
 }
 
+// 9) memo_read 包装层：分页游标、候选提示不能被白名单丢掉
+{
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'memo-wrap-'));
+  process.env.DSH_MEMO_LOG = path.join(root, 'memo.log');
+  const dir = path.join(root, '备忘录');
+  fs.mkdirSync(dir, { recursive: true });
+  const m = await import('../index.js');
+  const ctx = { inject() {}, on() {}, tool() {}, effect() {}, logger: { info() {}, warn() {} }, setInterval() {}, onDispose() {} };
+  m.apply(ctx, { memoDir: dir, memoPath: path.join(root, '备忘录.md'), agentsPath: path.join(root, 'AGENTS.md') });
+  const T = Object.fromEntries(m.MEMO_TOOLS.map((t) => [t.name, t]));
+  const exec = { sessionId: 'abcd1234' };
+  await T.memo_append.execute({ text: '长条目 ' + '甲'.repeat(20000), topic: '长文' }, exec);
+  const p1 = await T.memo_read.execute({ query: '长文' }, exec);
+  check('包装层: 分页游标没被丢', p1.truncated === true && typeof p1.next === 'string', JSON.stringify({ truncated: p1.truncated, next: p1.next }));
+  const p2 = await T.memo_read.execute({ query: '长文', cursor: p1.next }, exec);
+  check('包装层: cursor 能翻到下一页', typeof p2.text === 'string' && p2.from === p1.to);
+  await T.memo_append.execute({ text: '虚拟机没开成，WSL 没有发行版', topic: '记录' }, exec);
+  const miss = await T.memo_read.execute({ query: 'WSL' }, exec);
+  check('包装层: 候选提示透传到工具输出', (miss.candidates ?? []).some((c) => c.id === '记录') && typeof miss.hint === 'string');
+  fs.rmSync(root, { recursive: true, force: true });
+}
+
 console.log(failed === 0 ? '\nALL PASS' : '\nFAILED ' + failed);
 process.exit(failed === 0 ? 0 : 1);

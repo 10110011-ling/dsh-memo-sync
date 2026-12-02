@@ -63,7 +63,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.76.18+ship';
+const BUILD = '2.76.19+ship';
 
 export const inject = ['tools'];
 
@@ -1859,6 +1859,7 @@ const MEMO_READ = {
         ok: { type: 'boolean' },
         found: { type: 'boolean' },
         private: { type: 'boolean' },
+        query: { type: 'string' },
         id: { type: 'string' },
         title: { type: 'string' },
         tags: { type: 'array', items: { type: 'string' } },
@@ -1896,6 +1897,9 @@ const MEMO_READ = {
         return [{ type: 'text', text: '这是私密条目（或原文归档），group 模式不提供；需要时在主人私聊里读。' }];
       }
       if (!value?.found) {
+        if (!String(value?.query ?? '').trim()) {
+          return [{ type: 'text', text: 'query 不能为空：给条目 id、目录序号、标题或 tags 关键词（正文不参与匹配）。' }];
+        }
         const list = (value?.entries ?? []).map((e) => `- ${e.id}：${e.title}`).join('\n');
         const cands = (value?.candidates ?? []).map((c) => `- ${c.id}：${c.title}（正文出现 ${c.hits} 次）`).join('\n');
         const hint = cands ? `\n\n正文里含这个词的条目（挑准确 id 再读）：\n${cands}` : '';
@@ -1938,8 +1942,12 @@ const MEMO_READ = {
       ...(typeof r.from === 'number' ? { from: r.from } : {}),
       ...(typeof r.to === 'number' ? { to: r.to } : {}),
       ...(typeof r.total === 'number' ? { total: r.total } : {}),
-      ...(typeof r.prev === 'number' ? { prev: r.prev } : {}),
-      ...(typeof r.next === 'number' ? { next: r.next } : {}),
+      // 游标是字符串（形如 "0:16000"），原来按 number 判断会把分页游标整个丢掉
+      ...(typeof r.prev === 'string' ? { prev: r.prev } : {}),
+      ...(typeof r.next === 'string' ? { next: r.next } : {}),
+      ...(typeof r.query === 'string' ? { query: r.query } : {}),
+      ...(Array.isArray(r.candidates) ? { candidates: r.candidates } : {}),
+      ...(typeof r.hint === 'string' ? { hint: r.hint } : {}),
       ...(Array.isArray(r.entries) ? { entries: r.entries } : {}),
     };
     return out;
@@ -1994,7 +2002,8 @@ const MEMO_LIST = {
         (e) => `- ${e.private ? '🔒 ' : ''}${e.id}｜${e.title}｜${e.bytes} B${e.tags.length ? `｜${e.tags.join(' · ')}` : ''}`,
       );
       const tail = value.filteredPrivate ? `\n\n_已跳过 ${value.filteredPrivate} 条私密条目（多人场景不可见）。_` : '';
-      return [{ type: 'text', text: `共 ${value.total} 条：\n${rows.join('\n')}${tail}` }];
+      const more = value.note ? `\n\n_${value.note}_` : '';
+      return [{ type: 'text', text: `共 ${value.total} 条（本次列出 ${value.shown ?? rows.length} 条）：\n${rows.join('\n')}${tail}${more}` }];
     },
   },
   async execute(args, exec) {
@@ -2071,7 +2080,7 @@ const MEMO_ARCHIVE = {
     const from = restore ? path.join(memoDir, ARCHIVE_SUBDIR) : memoDir;
     const to = restore ? memoDir : path.join(memoDir, ARCHIVE_SUBDIR);
     const entry = resolveEntry(listEntries(from), id);
-    if (!entry) return { ok: false, id, file: '', archived: !restore };
+    if (!entry) return { ok: false, id, file: '', archived: false };
     fs.mkdirSync(to, { recursive: true });
     let target = path.join(to, entry.name);
     if (fs.existsSync(target)) target = path.join(to, `${entry.id}-${Date.now()}.md`);
@@ -3431,7 +3440,9 @@ export function recallByCue({ memoDir, archiveDir, cue, limit = 3, includeArchiv
   const empty = !entries.length && !archive.length && !tiers.length;
   // 零结果要说清楚「没找到 ≠ 没发生过」，并给出下一步：换词，或按目录/时间翻
   const note = empty
-    ? '照字面没找到。原文可能用的是别的说法：换个词再找；或者用 memo_list 看目录、memo_read 按主题翻。零结果不代表没发生过。'
+    ? filteredPrivate > 0
+      ? `命中的是 ${filteredPrivate} 条私密条目，多人场景不显示；需要时在主人私聊里查。`
+      : '照字面没找到。原文可能用的是别的说法：换个词再找；或者用 memo_list 看目录、memo_read 按主题翻。零结果不代表没发生过。'
     : fallback
       ? '只命中一部分线索（fallback），先确认是不是同一件事再往下说。'
       : undefined;
