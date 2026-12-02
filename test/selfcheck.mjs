@@ -567,6 +567,30 @@ if (health.status === 0 && String(health.stdout).trim() === '200') {
   fs2.rmSync(idir, { recursive: true, force: true });
 }
 
+// 5) 真跑一次轮转：造个假摘要把 24KB 撑爆，看新文件头还带不带 private
+{
+  const { appendDigest } = await import('../index.js');
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'memo-digest-'));
+  const file = path.join(d, '对话摘要.md');
+  const legacy = '---\nid: 对话摘要\ntitle: 对话摘要\ntags: 对话, 摘要\norder: 20\n---\n\n# 对话摘要\n\n## 旧段\n\n' + '甲'.repeat(300);
+  fs.writeFileSync(file, legacy);
+  appendDigest(d, '第一条假摘要', { sessionId: 'abcd1234' });
+  const raw1 = fs.readFileSync(file, 'utf8');
+  check('digest: 旧头被补成 private', /^visibility:\s*private/m.test(raw1.split('\n\n')[0]), raw1.split('\n\n')[0].slice(0, 80));
+  const pad = '\n## 撑量\n\n' + '乙'.repeat(25000) + '\n';
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8') + pad);
+  const before = fs.statSync(file).size;
+  appendDigest(d, '第二条假摘要', { sessionId: 'abcd1234' });
+  const raw2 = fs.readFileSync(file, 'utf8');
+  const archDir = path.join(d, '_archive');
+  const archived = fs.existsSync(archDir) ? fs.readdirSync(archDir).filter((f) => f.startsWith('对话摘要')) : [];
+  check('digest: 撑到 24KB 真的触发轮转', before > 24 * 1024 && archived.length === 1, 'before=' + before + ' archived=' + archived.length);
+  check('digest: 轮转后新文件头 private', /^visibility:\s*private/m.test(raw2.split('\n\n')[0]), raw2.split('\n\n')[0].slice(0, 80));
+  check('digest: 轮转后新文件头 layer daily', /^layer:\s*daily/m.test(raw2.split('\n\n')[0]));
+  check('digest: 轮转后没有残留旧内容', !/撑量/.test(raw2));
+  fs.rmSync(d, { recursive: true, force: true });
+}
+
 // 4) 对话摘要的头必须带 private：轮转会从 DIGEST_HEADER 重建，漏了就让摘要掉成多人可读
 {
   const h = src.match(/const DIGEST_HEADER = \[[\s\S]*?\]\.join/);

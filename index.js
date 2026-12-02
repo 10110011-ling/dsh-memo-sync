@@ -63,7 +63,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.76.9+digest-privacy';
+const BUILD = '2.76.10+digest-rotate-test';
 
 export const inject = ['tools'];
 
@@ -4660,7 +4660,7 @@ function readTier(memoDir, name, cursor) {
 }
 
 
-function appendDigest(memoDir, summary, meta) {
+export function appendDigest(memoDir, summary, meta) {
   const file = path.join(memoDir, DIGEST_FILE);
   let head = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : DIGEST_HEADER;
   // 旧版本轮转出来的文件头没有 visibility，补一次，避免摘要掉成多人可读
