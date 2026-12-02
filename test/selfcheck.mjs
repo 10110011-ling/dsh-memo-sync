@@ -567,5 +567,17 @@ if (health.status === 0 && String(health.stdout).trim() === '200') {
   fs2.rmSync(idir, { recursive: true, force: true });
 }
 
+// 4) 对话摘要的头必须带 private：轮转会从 DIGEST_HEADER 重建，漏了就让摘要掉成多人可读
+{
+  const h = src.match(/const DIGEST_HEADER = \[[\s\S]*?\]\.join/);
+  check('digest: 表头 visibility private', !!h && /"visibility: private"/.test(h[0]), h ? 'header 缺 private' : 'DIGEST_HEADER 没找到');
+  check('digest: 表头 layer daily', !!h && /"layer: daily"/.test(h[0]), 'header 缺 layer');
+  const guard = /if \(!\/\^visibility:\\s\*private\/m\.test\(headFront\)\) head = head\.replace\(\/\^---\\n\/, "---\\nvisibility: private\\n"\);/;
+  check('digest: 旧表头补 private 的守卫在', guard.test(src), '找不到守卫代码');
+  const fake = '---\nid: 对话摘要\norder: 20\n---\n\n# 对话摘要\n';
+  const fixed = /^visibility:\s*private/m.test(fake.split('\n\n')[0]) ? fake : fake.replace(/^---\n/, '---\nvisibility: private\n');
+  check('digest: 守卫对旧头生效', /^visibility:\s*private/m.test(fixed.split('\n\n')[0]) && fixed.startsWith('---\nvisibility: private'));
+}
+
 console.log(failed === 0 ? '\nALL PASS' : '\nFAILED ' + failed);
 process.exit(failed === 0 ? 0 : 1);

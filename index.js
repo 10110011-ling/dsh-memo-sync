@@ -63,7 +63,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.76.8';
+const BUILD = '2.76.9+digest-privacy';
 
 export const inject = ['tools'];
 
@@ -4452,7 +4452,8 @@ function markSuperseded(text, sessionId) {
   );
 }
 
-const DIGEST_HEADER = ["---", "id: 对话摘要", "title: 对话摘要", "tags: 对话, 摘要, 纪要", "order: 20", "---", "", "# 对话摘要", ""].join("\n");
+// shortcut: 摘要只有 private/shared 一档、没有「按来源会话归属」；接入多人（QQ 群）后要改成条目带 sourceSession 再过滤
+const DIGEST_HEADER = ["---", "id: 对话摘要", "title: 对话摘要", "tags: 对话, 摘要, 纪要", "order: 20", "layer: daily", "visibility: private", "---", "", "# 对话摘要", ""].join("\n");
 const DIGEST_CAP = 24 * 1024;
 
 // ---- 折叠层（T2/T3）：纪要的纪要被折进 _tiers/，原文仍在 .memo-archive/
@@ -4662,6 +4663,9 @@ function readTier(memoDir, name, cursor) {
 function appendDigest(memoDir, summary, meta) {
   const file = path.join(memoDir, DIGEST_FILE);
   let head = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : DIGEST_HEADER;
+  // 旧版本轮转出来的文件头没有 visibility，补一次，避免摘要掉成多人可读
+  const headFront = head.split("\n\n")[0] ?? "";
+  if (!/^visibility:\s*private/m.test(headFront)) head = head.replace(/^---\n/, "---\nvisibility: private\n");
   if (meta?.sessionId) head = markSuperseded(head, meta.sessionId);
   // 超过上限就整份轮转到 _archive/，新文件从表头开始，避免无上限增长
   if (Buffer.byteLength(head, 'utf8') > DIGEST_CAP) {
