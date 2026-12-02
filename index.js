@@ -63,7 +63,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.76.21+ship';
+const BUILD = '2.76.22+ship';
 
 export const inject = ['tools'];
 
@@ -3021,6 +3021,32 @@ export function touchedFiles(memoDir, sessionId) {
 }
 
 /** 扫明细正文里的绝对路径（盘符开头），报告已经不存在的——锚点必须真的存在。只读。 */
+/**
+ * 冲突扫描：同一段正文里同时出现互斥状态词（已停止/在跑、关闭/开启…）。
+ * shortcut: 纯词面启发式，不懂语义——只报「可能并存」，不判断谁对；误报靠人看。
+ */
+const OPPOSITE_PAIRS = [
+  ['已停止', '在跑'], ['停止', '运行'], ['关闭', '开启'], ['已删除', '保留'],
+  ['禁用', '启用'], ['失败', '成功'], ['不可用', '可用'], ['下线', '上线'],
+];
+export function conflictScan(memoDir) {
+  const out = [];
+  for (const e of listEntries(memoDir)) {
+    const raw = readIfExists(e.file) ?? '';
+    const { body } = parseFront(raw);
+    const lines = body.split(/\r?\n/);
+    const pairs = [];
+    for (const [a, b] of OPPOSITE_PAIRS) {
+      const la = lines.findIndex((l) => l.includes(a));
+      const lb = lines.findIndex((l) => l.includes(b));
+      if (la >= 0 && lb >= 0 && la !== lb) {
+        pairs.push({ pair: a + ' / ' + b, a: lines[la].trim().slice(0, 60), b: lines[lb].trim().slice(0, 60) });
+      }
+    }
+    if (pairs.length) out.push({ id: e.id, title: e.title, pairs: pairs.slice(0, 3) });
+  }
+  return out;
+}
 export function lintMemo(memoDir) {
   const seen = new Set();
   const missing = [];
@@ -3696,7 +3722,7 @@ const MEMO_DIARY = {
 
 const MEMO_LINT = {
   name: 'memo_lint',
-  description: '扫一遍备忘录条目正文里引用的绝对路径（盘符开头，如 C:\\...），报告已经不存在的——锚点必须真的存在，过期结论要能发现。只读，不执行、不修改。',
+  description: '体检：① 扫条目正文里引用的绝对路径（盘符开头），报告已经不存在的——锚点必须真的存在；② 扫同一段里同时出现的互斥状态词（已停止/在跑、关闭/开启…），提示「可能是两条并存的旧结论」，建议用 memo_supersede 覆盖而不是继续追加。第二项是词面启发式，只报可能、不判对错。只读，不执行、不修改。',
   parameters: { type: 'object', properties: {}, additionalProperties: false },
   output: {
     schema: {
@@ -3707,6 +3733,26 @@ const MEMO_LINT = {
         scanned: { type: 'number' },
         checked: { type: 'number' },
         missingCount: { type: 'number' },
+        conflictCount: { type: 'number' },
+        conflicts: {
+          type: 'array',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              id: { type: 'string' },
+              title: { type: 'string' },
+              pairs: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  additionalProperties: false,
+                  properties: { pair: { type: 'string' }, a: { type: 'string' }, b: { type: 'string' } },
+                },
+              },
+            },
+          },
+        },
         missing: {
           type: 'array',
           items: {
@@ -3719,15 +3765,21 @@ const MEMO_LINT = {
     },
     render: (_a, v) => {
       if (!v?.ok) return [{ type: 'text', text: '检查失败' }];
-      if (!v.missingCount) return [{ type: 'text', text: `扫了 ${v.scanned} 条，检查 ${v.checked} 个路径，全部存在。` }];
+      const conflictBlock = (v.conflictCount ?? 0)
+        ? `\n\n可能是并存的旧结论（${v.conflictCount} 条）：\n` +
+          (v.conflicts ?? []).slice(0, 6).map((c) => `- ${c.id}：` + (c.pairs ?? []).map((p) => `${p.pair}（「${p.a}」/「${p.b}」）`).join('；')).join('\n') +
+          '\n\n_这些条目里同时写着互斥状态。确认哪个对之后用 memo_supersede 整条覆盖，别再追加一条。_'
+        : '';
+      if (!v.missingCount) return [{ type: 'text', text: `扫了 ${v.scanned} 条，检查 ${v.checked} 个路径，全部存在。${conflictBlock}` }];
       const rows = v.missing.slice(0, 12).map((m) => `- ${m.id}｜${m.path}（第 ${m.line} 行）`);
       const more = v.missingCount > rows.length ? `\n…还有 ${v.missingCount - rows.length} 个` : '';
-      return [{ type: 'text', text: `扫了 ${v.scanned} 条，检查 ${v.checked} 个路径，${v.missingCount} 个不存在：\n${rows.join('\n')}${more}` }];
+      return [{ type: 'text', text: `扫了 ${v.scanned} 条，检查 ${v.checked} 个路径，${v.missingCount} 个不存在：\n${rows.join('\n')}${more}${conflictBlock}` }];
     },
   },
   async execute() {
     const r = lintMemo(syncRefs.memoDir);
-    return { ok: true, scanned: r.scanned, checked: r.checked, missingCount: r.missingCount, missing: r.missing.slice(0, 100) };
+    const conflicts = conflictScan(syncRefs.memoDir);
+    return { ok: true, scanned: r.scanned, checked: r.checked, missingCount: r.missingCount, missing: r.missing.slice(0, 100), conflictCount: conflicts.length, conflicts: conflicts.slice(0, 50) };
   },
 };
 
@@ -4010,7 +4062,14 @@ const MEMO_WEIGHTS = {
   name: 'memo_weights',
   description:
     '只看不改：按「类别基准 + 新近度 + 稳定性（被读过几次）」给每条备忘录打分，列出各层条数与上限、超限层的建议退役名单（7 天内动过的永不建议）。真要退役用手拨 memo_archive（归档不删除，随时能读回来）。说「收敛一下记忆」「哪条该淘汰」时先跑它。',
-  parameters: { type: 'object', properties: {}, additionalProperties: false },
+  parameters: {
+    type: 'object',
+    properties: {
+      apply: { type: 'boolean', description: 'true = 真的把建议退役的条目移进 _archive/（归档不删除，可 memo_archive restore 取回）。默认 false 只报告。' },
+      limit: { type: 'number', description: 'apply 时最多退役几条（默认 3，上限 20），一次不要清太多。' },
+    },
+    additionalProperties: false,
+  },
   output: {
     schema: {
       type: 'object',
@@ -4018,6 +4077,12 @@ const MEMO_WEIGHTS = {
       properties: {
         ok: { type: 'boolean' },
         total: { type: 'number' },
+        applied: { type: 'number' },
+        syncOk: { type: 'boolean' },
+        moved: {
+          type: 'array',
+          items: { type: 'object', additionalProperties: false, properties: { id: { type: 'string' }, file: { type: 'string' } } },
+        },
         layers: {
           type: 'array',
           items: {
@@ -4075,11 +4140,37 @@ const MEMO_WEIGHTS = {
         lines.push('');
         for (const s of value.suggest ?? []) lines.push('建议退役：' + s.id + '（' + s.layer + '，权重 ' + s.weight + '）');
       }
+      if (typeof value.applied === 'number') {
+        lines.push('', value.applied > 0 ? '已归档 ' + value.applied + ' 条：' + (value.moved ?? []).map((m) => m.id).join('、') : '没动（没有可退役的，或都还在保护期）。');
+      }
       return [{ type: 'text', text: lines.join('\n') }];
     },
   },
-  async execute() {
-    return weightReport(syncRefs.memoDir);
+  async execute(args) {
+    const report = weightReport(syncRefs.memoDir);
+    if (!args?.apply) return report;
+    // 只动「建议退役」且没被保护的；一次最多 limit 条，宁可多跑几次
+    const limit = Math.min(20, Math.max(1, Number(args?.limit) > 0 ? Math.floor(Number(args.limit)) : 3));
+    const memoDir = syncRefs.memoDir;
+    const archDir = path.join(memoDir, ARCHIVE_SUBDIR);
+    const moved = [];
+    for (const s of report.suggest ?? []) {
+      if (moved.length >= limit) break;
+      const entry = resolveEntry(listEntries(memoDir), s.id);
+      if (!entry) continue;
+      try {
+        fs.mkdirSync(archDir, { recursive: true });
+        let target = path.join(archDir, entry.name);
+        if (fs.existsSync(target)) target = path.join(archDir, entry.id + '-' + Date.now() + '.md');
+        fs.renameSync(entry.file, target);
+        moved.push({ id: entry.id, file: path.relative(memoDir, target).replace(/\\/g, '/') });
+      } catch {}
+    }
+    if (moved.length) {
+      const s = syncOnce({ memoPath: syncRefs.memoPath, memoDir, agentsPath: syncRefs.agentsPath, maxBytes: syncRefs.maxBytes });
+      return { ...report, applied: moved.length, moved, syncOk: Boolean(s.ok) };
+    }
+    return { ...report, applied: 0, moved: [] };
   },
 };
 

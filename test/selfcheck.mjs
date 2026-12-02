@@ -759,5 +759,36 @@ if (health.status === 0 && String(health.stdout).trim() === '200') {
   fs.rmSync(root, { recursive: true, force: true });
 }
 
+// 12) P2 冲突提示（memo_lint）+ P4 自动归档（memo_weights apply）
+{
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'memo-lintw-'));
+  process.env.DSH_MEMO_LOG = path.join(root, 'memo.log');
+  const dir = path.join(root, '备忘录');
+  fs.mkdirSync(dir, { recursive: true });
+  const m = await import('../index.js');
+  const ctx = { inject() {}, on() {}, tool() {}, effect() {}, logger: { info() {}, warn() {} }, setInterval() {}, onDispose() {} };
+  m.apply(ctx, { memoDir: dir, memoPath: path.join(root, '备忘录.md'), agentsPath: path.join(root, 'AGENTS.md') });
+  const T = Object.fromEntries(m.MEMO_TOOLS.map((t) => [t.name, t]));
+  const exec = { sessionId: 'abcd1234' };
+  fs.writeFileSync(path.join(dir, '状态.md'), '---\nid: 状态\ntitle: 状态\ntags: 状态\nlayer: fact\norder: 1\n---\n\n# 状态\n\n- 2026-11-01 服务已停止\n- 2026-11-20 服务在跑\n');
+  const lint = await T.memo_lint.execute({}, exec);
+  check('冲突: 同一段互斥状态被报出来', lint.conflictCount >= 1 && (lint.conflicts ?? []).some((c) => c.id === '状态'), JSON.stringify(lint.conflicts ?? []).slice(0, 120));
+  const lintText = T.memo_lint.output.render({}, lint).map((x) => x.text).join(' ');
+  check('冲突: 渲染里给出处置建议', lintText.includes('memo_supersede'), lintText.slice(0, 100));
+  // P4：造超限的 daily 层（cap 12），且都超过 7 天保护期
+  const old = Date.now() - 30 * 86400000;
+  for (let i = 0; i < 15; i += 1) {
+    const f = path.join(dir, 'd' + i + '.md');
+    fs.writeFileSync(f, '---\nid: d' + i + '\ntitle: 日常 ' + i + '\ntags: 日记\nlayer: daily\norder: ' + (i + 2) + '\n---\n\n# 日常 ' + i + '\n\n流水\n');
+    fs.utimesSync(f, old / 1000, old / 1000);
+  }
+  const dry = await T.memo_weights.execute({}, exec);
+  check('归档: 默认只报告不改', dry.suggest.length > 0 && dry.applied === undefined, JSON.stringify({ suggest: dry.suggest.length, applied: dry.applied }));
+  const applied = await T.memo_weights.execute({ apply: true, limit: 3 }, exec);
+  const archived = fs.readdirSync(path.join(dir, '_archive')).filter((f) => f.endsWith('.md')).length;
+  check('归档: apply 真的移走 3 条', applied.applied === 3 && archived === 3, JSON.stringify({ applied: applied.applied, archived }));
+  fs.rmSync(root, { recursive: true, force: true });
+}
+
 console.log(failed === 0 ? '\nALL PASS' : '\nFAILED ' + failed);
 process.exit(failed === 0 ? 0 : 1);
