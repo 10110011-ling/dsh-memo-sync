@@ -63,7 +63,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.76.14+ship';
+const BUILD = '2.76.15+ship';
 
 export const inject = ['tools'];
 
@@ -5289,27 +5289,6 @@ function note(line) {
   } catch {}
 }
 
-/**
- * 同 key 的 WARN 在 windowMs 内只写一次——CI 里 DSH_MEMO_TEST 常驻时，别让同一行每会话刷一遍。
- * 保留「出现过」这条事实，只是不再重复；console 侧照旧每次进程起一次。
- */
-function noteThrottled(line, key, windowMs = 6 * 3600 * 1000) {
-  try {
-    const file = logPath();
-    if (fs.existsSync(file)) {
-      const tail = fs.readFileSync(file, 'utf8').slice(-8000);
-      const esc = String(key).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const hit = tail.match(new RegExp('^\\S+ WARN ' + esc, 'm'));
-      if (hit) {
-        const ts = Date.parse(hit[0].split(' ')[0]);
-        if (Number.isFinite(ts) && Date.now() - ts < windowMs) return false;
-      }
-    }
-  } catch {}
-  note(line);
-  return true;
-}
-
 // 归纳失败的重试退避：1min → 2 → 4 → 8 → 封顶 15min；成功或跳过就清掉。
 const ARCHIVE_RETRY_BASE_MS = 60 * 1000;
 const ARCHIVE_RETRY_MAX_MS = 15 * 60 * 1000;
@@ -5546,7 +5525,8 @@ export function apply(ctx, config = {}) {
   if (PRIVACY.mode === 'host') note('privacy host-mode owners=' + (PRIVACY.ownerSessions.join(',') || '（空，全部按 group）'));
   // 测试句柄的门：设了就等于对任何 import 开放 appendDigest，生产环境开着是误配，留个可 grep 的痕迹
   if (process.env.DSH_MEMO_TEST === '1') {
-    noteThrottled('WARN test-seam-open DSH_MEMO_TEST=1：__internals 已暴露（仅测试用，生产请 unset）', 'test-seam-open');
+    // 过滤按「场景」而不是按时间窗：CI 里这是刻意配置，别往日志里刷；本机/生产才记一笔
+    if (!process.env.CI) note('WARN test-seam-open DSH_MEMO_TEST=1：__internals 已暴露（仅测试用，生产请 unset）');
     console.warn('[dsh-memo-sync] DSH_MEMO_TEST=1：__internals 已暴露，仅测试用，生产环境请 unset 这个变量');
   }
   syncRefs.presenceTopics = config?.presenceTopics !== false;
