@@ -63,7 +63,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.76.11+internals-seam';
+const BUILD = '2.76.12+ship';
 
 export const inject = ['tools'];
 
@@ -5868,10 +5868,10 @@ export function apply(ctx, config = {}) {
 export const MEMO_TOOLS = [MEMO_APPEND, MEMO_EDIT, MEMO_SUPERSEDE, MEMO_READ, MEMO_LIST, MEMO_ARCHIVE, MEMO_STAR, MEMO_RECALL, MEMO_SYNC, MEMO_DIGEST, MEMO_DIARY, MEMO_LINT, MEMO_BOARD, MEMO_PICK, MEMO_WEIGHTS, MEMO_INDEX];
 
 /**
- * 给 test/selfcheck.mjs 用的内部句柄——**不是公开 API**，签名随实现改，别在别的插件里 import。
- * 真实调用方只有摘要流水线；要测轮转就从这个口子拿，别把 appendDigest 直接导出成具名符号。
+ * 测试句柄：只有 DSH_MEMO_TEST=1 时才挂内容，平时是 null。
+ * 外部 import 它拿到的是 null——不是"用之前先看警告"，是根本用不了；签名随实现改，不算 API。
  * @internal
  */
-export const __internals = { appendDigest };
+export const __internals = process.env.DSH_MEMO_TEST === '1' ? { appendDigest } : null;
 
 export default apply;

@@ -14,6 +14,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 process.chdir(root);
 // 自检会调 note()：把日志指到临时文件，别污染 ~/.dsh/memo-sync.log（v2.69.1）
 process.env.DSH_MEMO_LOG = path.join(os.tmpdir(), 'memo-selfcheck.log');
+process.env.DSH_MEMO_TEST = '1'; // __internals 只在测试环境有内容，必须在第一次 import index.js 之前设
 
 // 1) 语法
 for (const f of ['index.js', 'client.js']) {
