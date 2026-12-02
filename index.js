@@ -63,7 +63,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.76.22+ship';
+const BUILD = '2.76.23+ship';
 
 export const inject = ['tools'];
 
@@ -6208,7 +6208,109 @@ const MEMO_BACKUP = {
     return { ok: true, action, id: entry.id, file, restored: true, sync: { ok: Boolean(s.ok), changed: Boolean(s.changed), ...(typeof s.agentsBytes === 'number' ? { agentsBytes: s.agentsBytes } : {}) } };
   },
 };
-export const MEMO_TOOLS = [MEMO_APPEND, MEMO_EDIT, MEMO_SUPERSEDE, MEMO_READ, MEMO_LIST, MEMO_ARCHIVE, MEMO_STAR, MEMO_RECALL, MEMO_SYNC, MEMO_DIGEST, MEMO_DIARY, MEMO_LINT, MEMO_BOARD, MEMO_PICK, MEMO_WEIGHTS, MEMO_INDEX, MEMO_BACKUP];
+const MEMO_TRANSFER = {
+  name: 'memo_transfer',
+  description: '整包搬运：action="export" 把 备忘录/ 下所有条目（含 _archive/）打成一份 JSON（保留原文，不重排格式）；action="import" 把这份 JSON 写回另一个目录（默认跳过已存在的 id，overwrite=true 才覆盖）。对话摘要/手记也在里面——导出文件可能有私密内容，别到处传。原话归档 .memo-archive/ 不包含（它跟会话日志绑，另存）。group 模式拒绝。',
+  parameters: {
+    type: 'object',
+    properties: {
+      action: { type: 'string', enum: ['export', 'import'], description: 'export 导出 / import 导入。' },
+      path: { type: 'string', description: '导出文件的路径（相对工作区或绝对）。导出时省略就用 备忘录导出-YYYY-MM-DD.json；导入时必填。' },
+      overwrite: { type: 'boolean', description: 'import 时 true = 覆盖同 id 的现有条目（写前会先备份到 .memo-bankups/）。默认 false 跳过。' },
+    },
+    required: ['action'],
+    additionalProperties: false,
+  },
+  output: {
+    schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        ok: { type: 'boolean' },
+        action: { type: 'string' },
+        path: { type: 'string' },
+        reason: { type: 'string' },
+        total: { type: 'number' },
+        written: { type: 'number' },
+        skipped: { type: 'number' },
+        bytes: { type: 'number' },
+        sync: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean' }, changed: { type: 'boolean' } } },
+      },
+    },
+    render: (_args, v) => {
+      if (!v?.ok) {
+        const why = v?.reason === 'private' ? '导出可能含私密内容，group 模式不提供。' : v?.reason === 'no-file' ? '没有这个文件。' : v?.reason === 'bad-json' ? '文件不是有效的导出包。' : '没搬成。';
+        return [{ type: 'text', text: why }];
+      }
+      if (v.action === 'export') return [{ type: 'text', text: '已导出 ' + v.total + ' 条到 ' + v.path + '（' + Math.round(v.bytes / 1024) + ' KB）。注意：里面可能有私密条目。' }];
+      return [{ type: 'text', text: '导入完成：写入 ' + v.written + ' 条，跳过 ' + v.skipped + ' 条（已存在）。' }];
+    },
+  },
+  async execute(args, exec) {
+    const audience = resolveAudience(args, exec);
+    if (audience === 'group') return { ok: false, action: String(args?.action ?? ''), reason: 'private' };
+    const memoDir = syncRefs.memoDir;
+    const root = path.dirname(syncRefs.memoPath || memoDir);
+    const action = String(args?.action ?? 'export') === 'import' ? 'import' : 'export';
+    const pickPath = () => {
+      const raw = String(args?.path ?? '').trim();
+      if (!raw) return '';
+      const abs = path.isAbsolute(raw) ? raw : path.resolve(root, raw);
+      return abs;
+    };
+    if (action === 'export') {
+      const target = pickPath() || path.join(root, '备忘录导出-' + stamp().slice(0, 10) + '.json');
+      const bag = [];
+      for (const e of listEntries(memoDir)) {
+        const raw = readIfExists(e.file);
+        if (raw) bag.push({ id: e.id, raw });
+      }
+      const arch = path.join(memoDir, ARCHIVE_SUBDIR);
+      try {
+        for (const name of fs.readdirSync(arch)) {
+          if (!name.endsWith('.md')) continue;
+          const raw = readIfExists(path.join(arch, name));
+          if (raw) bag.push({ id: 'archive/' + name, raw });
+        }
+      } catch {}
+      const payload = JSON.stringify({ plugin: 'dsh-memo-sync', v: 1, exportedAt: new Date().toISOString(), entries: bag }, null, 0);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      writeAtomic(target, payload);
+      return { ok: true, action, path: path.relative(root, target).replace(/\\/g, '/'), total: bag.length, bytes: Buffer.byteLength(payload, 'utf8') };
+    }
+    const src = pickPath();
+    if (!src || !fs.existsSync(src)) return { ok: false, action, reason: 'no-file' };
+    let data;
+    try { data = JSON.parse(fs.readFileSync(src, 'utf8')); } catch { return { ok: false, action, reason: 'bad-json' }; }
+    if (!data || !Array.isArray(data.entries)) return { ok: false, action, reason: 'bad-json' };
+    const overwrite = args?.overwrite === true;
+    let written = 0, skipped = 0;
+    const arch = path.join(memoDir, ARCHIVE_SUBDIR);
+    for (const item of data.entries) {
+      const id = String(item?.id ?? '');
+      const raw = String(item?.raw ?? '');
+      if (!id || !raw) { skipped += 1; continue; }
+      const isArchive = id.startsWith('archive/');
+      const name = isArchive ? path.basename(id.slice(8)) : id.replace(/\\/g, '/') + '.md';
+      if (name.includes('..') || path.isAbsolute(name)) { skipped += 1; continue; }
+      const file = isArchive ? path.join(arch, name) : path.join(memoDir, name);
+      if (fs.existsSync(file) && !overwrite) { skipped += 1; continue; }
+      try {
+        if (fs.existsSync(file) && overwrite) {
+          const bkDir = path.join(root, BANKUP_DIR);
+          fs.mkdirSync(bkDir, { recursive: true });
+          fs.writeFileSync(path.join(bkDir, path.basename(file, '.md') + '-' + stamp().replace(/[: ]/g, '') + '.md'), fs.readFileSync(file));
+        }
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        writeAtomic(file, raw);
+        written += 1;
+      } catch { skipped += 1; }
+    }
+    const s = syncOnce({ memoPath: syncRefs.memoPath, memoDir, agentsPath: syncRefs.agentsPath, maxBytes: syncRefs.maxBytes });
+    return { ok: true, action, total: data.entries.length, written, skipped, sync: { ok: Boolean(s.ok), changed: Boolean(s.changed) } };
+  },
+};
+export const MEMO_TOOLS = [MEMO_APPEND, MEMO_EDIT, MEMO_SUPERSEDE, MEMO_READ, MEMO_LIST, MEMO_ARCHIVE, MEMO_STAR, MEMO_RECALL, MEMO_SYNC, MEMO_DIGEST, MEMO_DIARY, MEMO_LINT, MEMO_BOARD, MEMO_PICK, MEMO_WEIGHTS, MEMO_INDEX, MEMO_BACKUP, MEMO_TRANSFER];
 
 /**
  * 测试句柄：只有 DSH_MEMO_TEST=1 时才挂内容，平时是 null。

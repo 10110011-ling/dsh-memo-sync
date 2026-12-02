@@ -359,7 +359,7 @@ if (health.status === 0 && String(health.stdout).trim() === '200') {
   check('guard: 重复包装是幂等的', again === wrapped && v2.ok === true, 'calls=' + calls);
 
   // 加了工具就同步改这个数（v2.75 起 memo_supersede 是第 16 个）
-  check('guard: 每个工具都声明了 output.schema', MEMO_TOOLS.length === 17 && MEMO_TOOLS.every((t) => t.output && t.output.schema), 'tools=' + MEMO_TOOLS.length);
+  check('guard: 每个工具都声明了 output.schema', MEMO_TOOLS.length === 18 && MEMO_TOOLS.every((t) => t.output && t.output.schema), 'tools=' + MEMO_TOOLS.length);
 }
 
 // 11) 摘要模型解析：显式 > 配置 > 主模型（v2.73）
@@ -788,6 +788,35 @@ if (health.status === 0 && String(health.stdout).trim() === '200') {
   const archived = fs.readdirSync(path.join(dir, '_archive')).filter((f) => f.endsWith('.md')).length;
   check('归档: apply 真的移走 3 条', applied.applied === 3 && archived === 3, JSON.stringify({ applied: applied.applied, archived }));
   fs.rmSync(root, { recursive: true, force: true });
+}
+
+// 13) P3 导入导出：整包搬走再搬回来，原文不变
+{
+  const rootA = fs.mkdtempSync(path.join(os.tmpdir(), 'memo-exp-'));
+  const rootB = fs.mkdtempSync(path.join(os.tmpdir(), 'memo-imp-'));
+  process.env.DSH_MEMO_LOG = path.join(rootA, 'memo.log');
+  const dirA = path.join(rootA, '备忘录');
+  fs.mkdirSync(path.join(dirA, '_archive'), { recursive: true });
+  const m = await import('../index.js');
+  const ctx = { inject() {}, on() {}, tool() {}, effect() {}, logger: { info() {}, warn() {} }, setInterval() {}, onDispose() {} };
+  m.apply(ctx, { memoDir: dirA, memoPath: path.join(rootA, '备忘录.md'), agentsPath: path.join(rootA, 'AGENTS.md') });
+  const T = Object.fromEntries(m.MEMO_TOOLS.map((t) => [t.name, t]));
+  const exec = { sessionId: 'abcd1234' };
+  await T.memo_append.execute({ text: '导出测试：第一条', topic: '甲' }, exec);
+  await T.memo_append.execute({ text: '导出测试：第二条', topic: '乙' }, exec);
+  fs.writeFileSync(path.join(dirA, '_archive', 'old.md'), '---\nid: old\ntitle: 旧条目\n---\n\n# 旧条目\n\n归档内容\n');
+  const exp = await T.memo_transfer.execute({ action: 'export', path: path.join(rootA, 'bag.json') }, exec);
+  check('搬运: 导出包含明细和归档', exp.ok === true && exp.total >= 3, JSON.stringify({ total: exp.total, bytes: exp.bytes }));
+  const dirB = path.join(rootB, '备忘录');
+  fs.mkdirSync(dirB, { recursive: true });
+  m.apply(ctx, { memoDir: dirB, memoPath: path.join(rootB, '备忘录.md'), agentsPath: path.join(rootB, 'AGENTS.md') });
+  const imp = await T.memo_transfer.execute({ action: 'import', path: path.join(rootA, 'bag.json') }, exec);
+  check('搬运: 导入写入全部', imp.ok === true && imp.written === exp.total, JSON.stringify({ written: imp.written, skipped: imp.skipped }));
+  check('搬运: 内容一致', String(m.readEntry({ memoDir: dirB, query: '甲' }).text).includes('导出测试：第一条'));
+  const again = await T.memo_transfer.execute({ action: 'import', path: path.join(rootA, 'bag.json') }, exec);
+  check('搬运: 再导一次默认跳过', again.written === 0 && again.skipped === exp.total);
+  fs.rmSync(rootA, { recursive: true, force: true });
+  fs.rmSync(rootB, { recursive: true, force: true });
 }
 
 console.log(failed === 0 ? '\nALL PASS' : '\nFAILED ' + failed);
