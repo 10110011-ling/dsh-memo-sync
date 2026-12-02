@@ -633,5 +633,24 @@ if (health.status === 0 && String(health.stdout).trim() === '200') {
   fs.rmSync(legacyRoot, { recursive: true, force: true });
 }
 
+// 7) 关键词只做提示，不替人猜：未命中回 candidates，写操作拒绝并附候选
+{
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'memo-cand-'));
+  process.env.DSH_MEMO_LOG = path.join(root, 'memo.log');
+  const dir = path.join(root, '备忘录');
+  fs.mkdirSync(dir, { recursive: true });
+  const m = await import('../index.js');
+  const ctx = { inject() {}, on() {}, tool() {}, effect() {}, logger: { info() {}, warn() {} }, setInterval() {}, onDispose() {} };
+  m.apply(ctx, { memoDir: dir, memoPath: path.join(root, '备忘录.md'), agentsPath: path.join(root, 'AGENTS.md') });
+  m.appendMemo({ memoDir: dir, text: '虚拟机没开成：没有管理员权限，WSL 也没有发行版', topic: 'changelog' });
+  const miss = m.readEntry({ memoDir: dir, query: 'WSL' });
+  check('候选: 正文词未命中但给出 candidates', miss?.found === false && (miss?.candidates ?? []).some((c) => c.id === 'changelog'), JSON.stringify(miss?.candidates ?? null));
+  const sup = m.supersedeEntry({ memoDir: dir, query: 'WSL', body: '# 覆盖测试' });
+  check('候选: 写操作拒绝而不是猜', sup?.ok === false && sup?.changed === false && sup?.reason === 'no-entry');
+  check('候选: 写操作也带 candidates', (sup?.candidates ?? []).some((c) => c.id === 'changelog'));
+  check('候选: 准确 id 仍然可读', m.readEntry({ memoDir: dir, query: 'changelog' })?.found === true);
+  fs.rmSync(root, { recursive: true, force: true });
+}
+
 console.log(failed === 0 ? '\nALL PASS' : '\nFAILED ' + failed);
 process.exit(failed === 0 ? 0 : 1);

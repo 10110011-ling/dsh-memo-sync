@@ -63,7 +63,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.76.16+ship';
+const BUILD = '2.76.17+ship';
 
 export const inject = ['tools'];
 
@@ -759,6 +759,27 @@ export function resolveEntry(entries, query) {
 }
 
 /**
+ * 查询没命中时给提示用：按「正文里出现几次」排序，只回 id/标题/次数，不回正文。
+ * 只用于提示，绝不用于写操作——写操作必须由人给准确 id（不替人猜）。
+ */
+export function candidateEntries(memoDir, entries, query, limit = 3) {
+  const q = String(query ?? '').trim().toLowerCase();
+  if (!q || q.length < 2) return [];
+  const scored = [];
+  for (const e of entries) {
+    let raw = '';
+    try {
+      raw = fs.readFileSync(e.file, 'utf8').toLowerCase();
+    } catch {
+      continue;
+    }
+    let hits = 0;
+    for (let i = raw.indexOf(q); i !== -1; i = raw.indexOf(q, i + q.length)) hits += 1;
+    if (hits > 0) scored.push({ id: e.id, title: e.title, hits });
+  }
+  return scored.sort((a, b) => b.hits - a.hits || a.id.localeCompare(b.id)).slice(0, limit);
+}
+/**
  * 把正文切成「一条 bullet + 它的续行」块。按带换行的行切分再拼回，保证 chunks.join('') === 输入。
  */
 function splitMemoBullets(text) {
@@ -1235,7 +1256,16 @@ export function readEntry(options = {}) {
       const { body } = parseFront(raw);
       return { ok: true, found: true, id: retired.id, title: `（已归档）${retired.title}`, tags: retired.tags, file: retired.file, bytes: retired.bytes, ...pageEntryBody(body.trim(), options.cursor, retired.layer === 'daily') };
     }
-    return { ok: false, found: false, query: String(options.query ?? ''), entries: entries.map((e) => ({ id: e.id, title: e.title, bytes: e.bytes })) };
+    const candidates = candidateEntries(memoDir, entries, options.query);
+    return {
+      ok: false,
+      found: false,
+      query: String(options.query ?? ''),
+      entries: entries.map((e) => ({ id: e.id, title: e.title, bytes: e.bytes })),
+      ...(candidates.length
+        ? { candidates, hint: 'id/标题/tags 都没命中；candidates 是正文里出现这个词的条目，挑准确 id 再读（或先用 memo_recall 按线索找）。' }
+        : {}),
+    };
   }
   const raw = readIfExists(entry.file) ?? '';
   const { body } = parseFront(raw);
@@ -1250,7 +1280,10 @@ export function editEntry(options = {}) {
   const audience = String(options.audience ?? 'owner').toLowerCase() === 'group' ? 'group' : 'owner';
   const entries = listEntries(memoDir);
   const entry = resolveEntry(entries, options.query);
-  if (!entry) return { ok: false, found: false, changed: false, reason: 'no-entry' };
+  if (!entry) {
+    const c = candidateEntries(memoDir, entries, options.query);
+    return { ok: false, found: false, changed: false, reason: 'no-entry', ...(c.length ? { candidates: c } : {}) };
+  }
   if (audience === 'group' && entry.visibility === 'private') {
     return { ok: false, found: false, changed: false, private: true, id: entry.id, title: entry.title };
   }
@@ -1311,7 +1344,10 @@ export function supersedeEntry(options = {}) {
   const audience = String(options.audience ?? 'owner').toLowerCase() === 'group' ? 'group' : 'owner';
   const entries = listEntries(memoDir);
   const entry = resolveEntry(entries, options.query);
-  if (!entry) return { ok: false, found: false, changed: false, reason: 'no-entry' };
+  if (!entry) {
+    const c = candidateEntries(memoDir, entries, options.query);
+    return { ok: false, found: false, changed: false, reason: 'no-entry', ...(c.length ? { candidates: c } : {}) };
+  }
   if (audience === 'group' && entry.visibility === 'private') {
     return { ok: false, found: false, changed: false, private: true, id: entry.id, title: entry.title };
   }
@@ -1626,7 +1662,7 @@ const MEMO_EDIT = {
   parameters: {
     type: 'object',
     properties: {
-      query: { type: 'string', description: '条目 id、序号或关键词。' },
+      query: { type: 'string', description: '必须能唯一定位：id、序号、标题或 tags 关键词（不搜正文；找不到会回 candidates 供你挑准确 id）。' },
       find: { type: 'string', description: '要被替换的原文片段（必须在文件里唯一出现）。' },
       replace: { type: 'string', description: '替换成什么；省略 = 删掉这段。' },
       audience: { type: 'string', description: 'owner（默认）/ group（组模式拒绝私密条目）。' },
@@ -1645,6 +1681,14 @@ const MEMO_EDIT = {
         title: { type: 'string' },
         hits: { type: 'number' },
         reason: { type: 'string' },
+        candidates: {
+          type: 'array',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            properties: { id: { type: 'string' }, title: { type: 'string' }, hits: { type: 'number' } },
+          },
+        },
         backup: { type: 'string' },
         bytesBefore: { type: 'number' },
         bytesAfter: { type: 'number' },
@@ -1694,6 +1738,7 @@ const MEMO_EDIT = {
         ...(r.title ? { title: r.title } : {}),
         ...(typeof r.hits === 'number' ? { hits: r.hits } : {}),
         ...(r.reason ? { reason: r.reason } : {}),
+        ...(r.candidates ? { candidates: r.candidates } : {}),
         ...(r.private ? { reason: 'private' } : {}),
       };
     }
@@ -1724,7 +1769,7 @@ const MEMO_SUPERSEDE = {
   parameters: {
     type: 'object',
     properties: {
-      query: { type: 'string', description: '条目 id、序号或关键词。' },
+      query: { type: 'string', description: '必须能唯一定位：id、序号、标题或 tags 关键词（不搜正文；找不到会回 candidates 供你挑准确 id）。' },
       title: { type: 'string', description: '新标题（省略 = 保留原标题）。' },
       body: { type: 'string', description: '新正文（markdown，省略标题行）；会整体替换旧正文。' },
       audience: { type: 'string', description: 'owner（默认）/ group（组模式拒绝私密条目）。' },
@@ -1743,6 +1788,14 @@ const MEMO_SUPERSEDE = {
         id: { type: 'string' },
         title: { type: 'string' },
         reason: { type: 'string' },
+        candidates: {
+          type: 'array',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            properties: { id: { type: 'string' }, title: { type: 'string' }, hits: { type: 'number' } },
+          },
+        },
         backup: { type: 'string' },
         bytesBefore: { type: 'number' },
         bytesAfter: { type: 'number' },
@@ -1765,7 +1818,7 @@ const MEMO_SUPERSEDE = {
       memoDir: syncRefs.memoDir,
       audience: resolveAudience(args, exec),
     });
-    if (!r.ok) return { ok: false, found: r.found !== false, changed: false, ...(r.id ? { id: r.id } : {}), ...(r.reason ? { reason: r.reason } : {}) };
+    if (!r.ok) return { ok: false, found: r.found !== false, changed: false, ...(r.id ? { id: r.id } : {}), ...(r.reason ? { reason: r.reason } : {}), ...(r.candidates ? { candidates: r.candidates } : {}) };
     syncOnce({ memoPath: syncRefs.memoPath, memoDir: syncRefs.memoDir, agentsPath: syncRefs.agentsPath, maxBytes: syncRefs.maxBytes });
     // 只回 schema 里有的字段（多一个宿主就判 invalid）
     const { prunedBackups, ...out } = r;
@@ -1776,13 +1829,13 @@ const MEMO_SUPERSEDE = {
 const MEMO_READ = {
   name: 'memo_read',
   description:
-    '读目录式备忘录里的一条明细正文。AGENTS.md 里只有目录（标题/关键词/大小），正文按需读：传 id（如 qq、todo、paths）、序号（如 2）或任意关键词都行。超过 16 KB 的条目会分页：默认给最新一页（normal 条目给开头），返回值带 from/to/total 和 prev/next 游标，翻页把 prev/next 游标作为 cursor 原样传回来即可。也支持读归档原话：传「原文」列会话、「原文/<会话8位>」看段索引、「原文/<会话8位>/02」读该段。折叠层传「折叠」看 T2/T3 索引，传「折叠/t2」或「折叠/t3」读子摘要。问「以前怎么改的 / 现在什么状态 / 怎么回退」之前先调它，别凭记忆。',
+    '读目录式备忘录里的一条明细正文。AGENTS.md 里只有目录（标题/关键词/大小），正文按需读：传 id（如 qq、todo、paths）、序号（如 2）、标题或 tags 里的词；三样都没命中时会回 candidates（正文里出现该词的条目），挑准确 id 再读，不会替你猜。超过 16 KB 的条目会分页：默认给最新一页（normal 条目给开头），返回值带 from/to/total 和 prev/next 游标，翻页把 prev/next 游标作为 cursor 原样传回来即可。也支持读归档原话：传「原文」列会话、「原文/<会话8位>」看段索引、「原文/<会话8位>/02」读该段。折叠层传「折叠」看 T2/T3 索引，传「折叠/t2」或「折叠/t3」读子摘要。问「以前怎么改的 / 现在什么状态 / 怎么回退」之前先调它，别凭记忆。',
   parameters: {
     type: 'object',
     properties: {
       query: {
         type: 'string',
-        description: '条目 id、目录里的序号（1 起）或关键词（如 qq / 3 / snowluma）；或原文入口（原文 / 原文/9048bcfb / 原文/9048bcfb/02）。',
+        description: '条目 id、目录里的序号（1 起）、标题或 tags 关键词（如 qq / 3 / snowluma）；或原文入口（原文 / 原文/9048bcfb / 原文/9048bcfb/02）。正文不参与匹配，没命中会回 candidates。',
       },
       audience: {
         type: 'string',
@@ -1817,6 +1870,15 @@ const MEMO_READ = {
         total: { type: 'number' },
         prev: { type: 'string' },
         next: { type: 'string' },
+        candidates: {
+          type: 'array',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            properties: { id: { type: 'string' }, title: { type: 'string' }, hits: { type: 'number' } },
+          },
+        },
+        hint: { type: 'string' },
         entries: {
           type: 'array',
           items: {
@@ -1833,7 +1895,9 @@ const MEMO_READ = {
       }
       if (!value?.found) {
         const list = (value?.entries ?? []).map((e) => `- ${e.id}：${e.title}`).join('\n');
-        return [{ type: 'text', text: `没找到这一条。现有条目：\n${list || '（空）'}` }];
+        const cands = (value?.candidates ?? []).map((c) => `- ${c.id}：${c.title}（正文出现 ${c.hits} 次）`).join('\n');
+        const hint = cands ? `\n\n正文里含这个词的条目（挑准确 id 再读）：\n${cands}` : '';
+        return [{ type: 'text', text: `没找到这一条。现有条目：\n${list || '（空）'}${hint}` }];
       }
       const head = typeof value.bytes === 'number' ? `# ${value.title}（${value.id}，${value.bytes} B）` : `# ${value.title}（${value.id}）`;
       let note = '';
