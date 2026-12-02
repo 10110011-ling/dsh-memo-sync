@@ -605,5 +605,33 @@ if (health.status === 0 && String(health.stdout).trim() === '200') {
   check('digest: 守卫对旧头生效', /^visibility:\s*private/m.test(fixed.split('\n\n')[0]) && fixed.startsWith('---\nvisibility: private'));
 }
 
+// 6) 首次安装：目录和旧单文件都不存在时，apply 要自己把目录建起来，不然会静默降级成单文件
+{
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'memo-fresh-'));
+  process.env.DSH_MEMO_LOG = path.join(root, 'memo.log');
+  const dir = path.join(root, '备忘录');
+  const md = path.join(root, '备忘录.md');
+  const agents = path.join(root, 'AGENTS.md');
+  const m = await import('../index.js');
+  const ctx = { inject() {}, on() {}, tool() {}, effect() {}, logger: { info() {}, warn() {} }, setInterval() {}, onDispose() {} };
+  m.apply(ctx, { memoDir: dir, memoPath: md, agentsPath: agents });
+  check('fresh: 自动建明细目录', fs.existsSync(dir));
+  const r = m.appendMemo({ memoDir: dir, text: '首次安装自检', topic: 'changelog' });
+  // 目录模式也会往 备忘录.md 同步一份镜像，所以不能拿「md 不存在」当判据，看 mode 和明细文件
+  check('fresh: 写进目录（mode=index）', r?.mode === 'index', JSON.stringify({ mode: r?.mode }));
+  check('fresh: 明细文件已生成', fs.existsSync(path.join(dir, 'changelog.md')));
+  check('fresh: AGENTS 有注入块', /MEMO:BEGIN/.test(fs.readFileSync(agents, 'utf8')));
+
+  // 老用户（只有单文件、没有目录）不能被强行搬走
+  const legacyRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'memo-legacy-'));
+  const ld = path.join(legacyRoot, '备忘录');
+  const lm = path.join(legacyRoot, '备忘录.md');
+  fs.writeFileSync(lm, '# 环境备忘\n\n- 老内容\n');
+  m.apply(ctx, { memoDir: ld, memoPath: lm, agentsPath: path.join(legacyRoot, 'AGENTS.md') });
+  check('legacy: 已有单文件时不建目录', !fs.existsSync(ld));
+  fs.rmSync(root, { recursive: true, force: true });
+  fs.rmSync(legacyRoot, { recursive: true, force: true });
+}
+
 console.log(failed === 0 ? '\nALL PASS' : '\nFAILED ' + failed);
 process.exit(failed === 0 ? 0 : 1);

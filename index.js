@@ -63,7 +63,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.76.15+ship';
+const BUILD = '2.76.16+ship';
 
 export const inject = ['tools'];
 
@@ -5511,6 +5511,17 @@ export function apply(ctx, config = {}) {
   const memoDir = String(config?.memoDir ?? '').trim() || defaultDirFor(memoPath);
   const agentsPath = String(config?.agentsPath ?? path.join(os.homedir(), ".dsh", "AGENTS.md"));
   const maxBytes = Number.isFinite(config?.maxBytes) ? config.maxBytes : 8192;
+
+  // 首次安装自动建目录：只在「明细目录」和「旧单文件」都不存在时做，
+  // 已经用单文件跑着的老用户不动，避免内容分叉（directory + legacy 各写一半）
+  try {
+    if (!fs.existsSync(memoDir) && !fs.existsSync(memoPath)) {
+      fs.mkdirSync(memoDir, { recursive: true });
+      note('init fresh-install 已建明细目录 ' + memoDir);
+    }
+  } catch (error) {
+    note('init fresh-install 建目录失败 ' + String(error?.message ?? error).slice(0, 120));
+  }
 
   syncRefs.memoPath = memoPath;
   syncRefs.memoDir = memoDir;
