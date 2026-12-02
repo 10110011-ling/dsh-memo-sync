@@ -887,5 +887,27 @@ if (health.status === 0 && String(health.stdout).trim() === '200') {
   fs.rmSync(root, { recursive: true, force: true });
 }
 
+// 16) 每轮落盘：助手说完一轮就把原话写进 .memo-archive，不等摘要
+{
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'memo-flush-'));
+  process.env.DSH_MEMO_LOG = path.join(root, 'memo.log');
+  const dir = path.join(root, '备忘录');
+  fs.mkdirSync(dir, { recursive: true });
+  const m = await import('../index.js');
+  const ctx = { inject() {}, on() {}, tool() {}, effect() {}, logger: { info() {}, warn() {} }, setInterval() {}, onDispose() {} };
+  m.apply(ctx, { memoDir: dir, memoPath: path.join(root, '备忘录.md'), agentsPath: path.join(root, 'AGENTS.md') });
+  const { flushArchiveSoon, rememberEvent } = m.__internals;
+  rememberEvent('abcd1234', 'user', '这句话必须被留住');
+  rememberEvent('abcd1234', 'assistant', '我答一句');
+  const wrote = flushArchiveSoon('abcd1234');
+  const archDir = path.join(root, '.memo-archive', 'abcd1234');
+  const files = fs.existsSync(archDir) ? fs.readdirSync(archDir).filter((f) => f.endsWith('.md')) : [];
+  check('每轮落盘: 不等摘要就写出原话', wrote === true && files.length >= 1, JSON.stringify({ wrote, files }));
+  const text = files.map((f) => fs.readFileSync(path.join(archDir, f), 'utf8')).join('\n');
+  check('每轮落盘: 内容确实是那句话', text.includes('这句话必须被留住'));
+  check('每轮落盘: 1.5s 内不重复写', flushArchiveSoon('abcd1234') === false);
+  fs.rmSync(root, { recursive: true, force: true });
+}
+
 console.log(failed === 0 ? '\nALL PASS' : '\nFAILED ' + failed);
 process.exit(failed === 0 ? 0 : 1);

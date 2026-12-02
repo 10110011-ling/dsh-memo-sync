@@ -86,7 +86,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.76.30+ship';
+const BUILD = '2.76.31+ship';
 
 export const inject = ['tools'];
 
@@ -5535,6 +5535,27 @@ function digestNote(sessionId, count, archive) {
  * 原文导出排在调模型之前：模型挂了也不至于连原话都没留下（exportArchive 幂等）。
  */
 /** 只导出原话、不调模型（幂等）。pollArchived 在摘要前先跑一遍，模型卡死也有原文。 */
+/**
+ * 每轮结束就把原话落一段盘：强杀进程最多丢「当前正在生成的那一轮」。
+ * 节流 1.5s（一次事件风暴里别重复写）；exportArchive 按段号覆盖，本身幂等。
+ */
+const archiveFlushAt = new Map();
+function flushArchiveSoon(sessionId) {
+  const id = String(sessionId || '');
+  if (!id) return false;
+  const now = Date.now();
+  if (now - (archiveFlushAt.get(id) ?? 0) < 1500) return false;
+  archiveFlushAt.set(id, now);
+  try {
+    const entries = (transcript.get(id) ?? []).map((m) => ({ role: m.role, text: m.text }));
+    if (!entries.length) return false;
+    exportArchive(id, entries);
+    return true;
+  } catch (error) {
+    note('archive-flush-failed session=' + id + ' ' + String(error?.message ?? error).slice(0, 120));
+    return false;
+  }
+}
 function exportArchivedRaw(sessionId) {
   const fromLog = transcriptFromLog(currentCtx, sessionId, 0, ARCHIVE_MESSAGE_CAP);
   const fromBuf = buildTranscript(sessionId, 0, 0);
@@ -6148,8 +6169,11 @@ export function apply(ctx, config = {}) {
                 } catch {}
               }
             }
-          } else if (autoCfg.mode === "idle" && /turn\/end|session\/idle|turn\/complete/i.test(type)) {
-            armAutoDigest(id);
+            // 助手说完这一轮就落盘，别等摘要流程
+            if (role === "assistant") flushArchiveSoon(id);
+          } else if (/turn\/end|session\/idle|turn\/complete/i.test(type)) {
+            flushArchiveSoon(id);
+            if (autoCfg.mode === "idle") armAutoDigest(id);
           }
         } catch {}
       });
@@ -6423,6 +6447,6 @@ export const MEMO_TOOLS = [MEMO_APPEND, MEMO_EDIT, MEMO_SUPERSEDE, MEMO_READ, ME
  * 外部 import 它拿到的是 null——不是"用之前先看警告"，是根本用不了；签名随实现改，不算 API。
  * @internal
  */
-export const __internals = process.env.DSH_MEMO_TEST === '1' ? { appendDigest } : null;
+export const __internals = process.env.DSH_MEMO_TEST === '1' ? { appendDigest, flushArchiveSoon, rememberEvent } : null;
 
 export default apply;
