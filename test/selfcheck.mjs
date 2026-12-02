@@ -652,5 +652,34 @@ if (health.status === 0 && String(health.stdout).trim() === '200') {
   fs.rmSync(root, { recursive: true, force: true });
 }
 
+// 8) 条目多了：目录要诚实说明挤掉了谁，core 不能被新条目挤掉，memo_list 要能分页
+{
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'memo-scale-'));
+  process.env.DSH_MEMO_LOG = path.join(root, 'memo.log');
+  const dir = path.join(root, '备忘录');
+  fs.mkdirSync(dir, { recursive: true });
+  const m = await import('../index.js');
+  const ctx = { inject() {}, on() {}, tool() {}, effect() {}, logger: { info() {}, warn() {} }, setInterval() {}, onDispose() {} };
+  m.apply(ctx, { memoDir: dir, memoPath: path.join(root, '备忘录.md'), agentsPath: path.join(root, 'AGENTS.md') });
+  // 一条很老的 core + 300 条很新的普通条目
+  const core = path.join(dir, 'zz-core.md');
+  fs.writeFileSync(core, '---\nid: zz-core\ntitle: 核心原则\nlayer: core\ntags: 原则\norder: 1\n---\n\n# 核心原则\n\n不要删。\n');
+  const old = Date.now() - 400 * 86400000;
+  fs.utimesSync(core, old / 1000, old / 1000);
+  for (let i = 0; i < 300; i++) {
+    fs.writeFileSync(path.join(dir, 'n' + i + '.md'), '---\nid: n' + i + '\ntitle: 普通条目 ' + i + '\ntags: 记忆\norder: ' + (i + 2) + '\n---\n\n# 普通条目 ' + i + '\n\n正文\n');
+  }
+  const entries = m.listEntries(dir);
+  const idx = m.buildIndex(entries, { total: entries.length, enabled: entries.length, thirdParty: 0 }, dir, Date.now(), 8192);
+  check('规模: 目录说明挤掉了谁', /没注入的是/.test(idx));
+  check('规模: 老 core 条目没被挤掉', /\| \d+ \| (?:⏳ |🔒 )*核心原则 \|/.test(idx), 'core 行不见了');
+  const list = m.MEMO_TOOLS.find((t) => t.name === 'memo_list');
+  const page1 = await list.execute({ limit: 10, offset: 0 }, {});
+  const page2 = await list.execute({ limit: 10, offset: 10 }, {});
+  check('规模: memo_list 默认分页', page1.shown === 10 && page1.total === 301 && typeof page1.note === 'string', JSON.stringify({ shown: page1.shown, total: page1.total }));
+  check('规模: offset 能翻页', page2.entries[0]?.id !== page1.entries[0]?.id && page2.offset === 10);
+  fs.rmSync(root, { recursive: true, force: true });
+}
+
 console.log(failed === 0 ? '\nALL PASS' : '\nFAILED ' + failed);
 process.exit(failed === 0 ? 0 : 1);

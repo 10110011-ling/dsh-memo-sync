@@ -63,7 +63,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.76.17+ship';
+const BUILD = '2.76.18+ship';
 
 export const inject = ['tools'];
 
@@ -695,7 +695,9 @@ export function buildIndex(entries, status, memoDir, builtAt, maxBytes) {
   const rowBudget = budget ? Math.max(0, budget - fixedBytes) : Infinity;
   const planned = longEntries.map(({ e, k }) => {
     const row = rowOf(e, k);
-    return { k, id: e.id, row, cost: Buffer.byteLength(row + '\n', 'utf8'), mtime: e.mtime || 0 };
+    // 预算不够时先保「该记住的」：core > insight/fact > skill/无层；同档再按最近更新
+    const prio = e.layer === 'core' ? 3 : e.layer === 'insight' || e.layer === 'fact' ? 2 : 1;
+    return { k, id: e.id, row, cost: Buffer.byteLength(row + '\n', 'utf8'), mtime: e.mtime || 0, prio };
   });
   const rowTotal = planned.reduce((n, p) => n + p.cost, 0);
 
@@ -705,7 +707,7 @@ export function buildIndex(entries, status, memoDir, builtAt, maxBytes) {
   } else {
     keep = new Set();
     let left = rowBudget;
-    const newestFirst = planned.slice().sort((a, b) => b.mtime - a.mtime || a.k - b.k);
+    const newestFirst = planned.slice().sort((a, b) => b.prio - a.prio || b.mtime - a.mtime || a.k - b.k);
     for (const p of newestFirst) {
       if (p.cost <= left) {
         keep.add(p.k);
@@ -728,7 +730,7 @@ export function buildIndex(entries, status, memoDir, builtAt, maxBytes) {
     const more = missed.length > shown.length ? ` 等 ${missed.length} 条` : '';
     lines.push(
       '',
-      `_（预算 ${budget} 字节，已注入长期层 ${added}/${longEntries.length} 条（优先保留最新的，序号沿用原编号）。没注入的是：${shown.join(' · ')}${more} —— 要哪条直接 memo_read <id>，全量用 memo_list）_`,
+      `_（预算 ${budget} 字节，已注入长期层 ${added}/${longEntries.length} 条（core 优先，其次 insight/fact，同档按最近更新；序号沿用原编号）。没注入的是：${shown.join(' · ')}${more} —— 要哪条直接 memo_read <id>，全量用 memo_list）_`,
     );
   } else if (budget > 0 && usedBytes > budget * 0.8) {
     // 80% 预警：等表挤掉条目才提示已经太晚，提前提示去归档
@@ -1952,6 +1954,8 @@ const MEMO_LIST = {
     properties: {
       query: { type: 'string', description: '可选：只看标题或关键词命中的条目。' },
       audience: { type: 'string', description: 'owner（默认）/ group（多人场景：私密条目整条不列出）。' },
+      limit: { type: 'number', description: '可选：这次最多列几条（默认 100，上限 500）。条目多时配合 offset 翻页，别一次把上千条倒出来。' },
+      offset: { type: 'number', description: '可选：跳过前几条（默认 0）。' },
     },
     additionalProperties: false,
   },
@@ -1963,6 +1967,10 @@ const MEMO_LIST = {
         ok: { type: 'boolean' },
         audience: { type: 'string' },
         total: { type: 'number' },
+        shown: { type: 'number' },
+        limit: { type: 'number' },
+        offset: { type: 'number' },
+        note: { type: 'string' },
         filteredPrivate: { type: 'number' },
         entries: {
           type: 'array',
@@ -1997,12 +2005,21 @@ const MEMO_LIST = {
       ? all.filter((e) => e.id.toLowerCase().includes(q) || e.title.toLowerCase().includes(q) || e.tags.some((t) => t.toLowerCase().includes(q)))
       : all;
     const visible = audience === 'group' ? matched.filter((e) => e.visibility !== 'private') : matched;
+    // 分页：条目多了不能一次倒出来（1000 条会把上下文塞爆）
+    const limit = Math.min(500, Math.max(1, Number(args?.limit) > 0 ? Math.floor(Number(args.limit)) : 100));
+    const offset = Math.max(0, Number(args?.offset) > 0 ? Math.floor(Number(args.offset)) : 0);
+    const page = visible.slice(offset, offset + limit);
+    const more = visible.length - (offset + page.length);
     return {
       ok: true,
       audience,
       total: visible.length,
+      shown: page.length,
+      limit,
+      offset,
+      ...(more > 0 ? { note: `还有 ${more} 条没列（共 ${visible.length} 条），用 offset=${offset + page.length} 继续翻。` } : {}),
       filteredPrivate: matched.length - visible.length,
-      entries: visible.map((e) => ({ id: e.id, title: e.title, tags: e.tags, bytes: e.bytes, private: e.visibility === 'private' })),
+      entries: page.map((e) => ({ id: e.id, title: e.title, tags: e.tags, bytes: e.bytes, private: e.visibility === 'private' })),
     };
   },
 };
