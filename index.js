@@ -63,7 +63,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.76.12+ship';
+const BUILD = '2.76.13+ship';
 
 export const inject = ['tools'];
 
@@ -5523,6 +5523,11 @@ export function apply(ctx, config = {}) {
     ? config.ownerSessions.map(String)
     : String(config?.ownerSessions ?? '').split(/[,\s]+/).filter(Boolean);
   if (PRIVACY.mode === 'host') note('privacy host-mode owners=' + (PRIVACY.ownerSessions.join(',') || '（空，全部按 group）'));
+  // 测试句柄的门：设了就等于对任何 import 开放 appendDigest，生产环境开着是误配，留个可 grep 的痕迹
+  if (process.env.DSH_MEMO_TEST === '1') {
+    note('WARN test-seam-open DSH_MEMO_TEST=1：__internals 已暴露（仅测试用，生产请 unset）');
+    console.warn('[dsh-memo-sync] DSH_MEMO_TEST=1：__internals 已暴露，仅测试用，生产环境请 unset 这个变量');
+  }
   syncRefs.presenceTopics = config?.presenceTopics !== false;
   syncRefs.root = path.dirname(memoPath);
   syncRefs.seenPath = String(config?.autoDigestSeenPath ?? "");
