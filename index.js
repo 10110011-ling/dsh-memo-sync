@@ -63,7 +63,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.76.19+ship';
+const BUILD = '2.76.20+ship';
 
 export const inject = ['tools'];
 
@@ -764,6 +764,18 @@ export function resolveEntry(entries, query) {
  * 查询没命中时给提示用：按「正文里出现几次」排序，只回 id/标题/次数，不回正文。
  * 只用于提示，绝不用于写操作——写操作必须由人给准确 id（不替人猜）。
  */
+/**
+ * 「没找到」的统一话术：read / edit / supersede 共用一套——先说要什么，再给候选和下一步。
+ * 只负责文案，不做任何匹配；候选由 candidateEntries 给。
+ */
+function notFoundText(value, what = '条目') {
+  const q = String(value?.query ?? '').trim();
+  const head = q ? `没找到这个${what}：\`${q}\`。` : `没说找哪个${what}（query 为空）。`;
+  const cands = (value?.candidates ?? []).map((c) => `- ${c.id}：${c.title}（正文出现 ${c.hits} 次）`).join('\n');
+  const body = cands ? `\n\n正文里含这个词的${what}（挑准确 id 再来）：\n${cands}` : '';
+  return `${head}${body}\n\n下一步：memo_list 看目录，或 memo_recall 按线索找；正文不参与 id 匹配。`;
+}
+
 export function candidateEntries(memoDir, entries, query, limit = 3) {
   const q = String(query ?? '').trim().toLowerCase();
   if (!q || q.length < 2) return [];
@@ -1681,6 +1693,7 @@ const MEMO_EDIT = {
         changed: { type: 'boolean' },
         id: { type: 'string' },
         title: { type: 'string' },
+        query: { type: 'string' },
         hits: { type: 'number' },
         reason: { type: 'string' },
         candidates: {
@@ -1707,6 +1720,7 @@ const MEMO_EDIT = {
     },
     render: (_args, v) => {
       if (!v?.ok) {
+        if (v?.reason === 'no-entry') return [{ type: 'text', text: notFoundText(v) }];
         const why =
           v?.reason === 'find-not-found'
             ? '原文里找不到这段（没动）'
@@ -1740,6 +1754,7 @@ const MEMO_EDIT = {
         ...(r.title ? { title: r.title } : {}),
         ...(typeof r.hits === 'number' ? { hits: r.hits } : {}),
         ...(r.reason ? { reason: r.reason } : {}),
+        ...(typeof r.query === 'string' ? { query: r.query } : { query: String(args?.query ?? '') }),
         ...(r.candidates ? { candidates: r.candidates } : {}),
         ...(r.private ? { reason: 'private' } : {}),
       };
@@ -1789,6 +1804,7 @@ const MEMO_SUPERSEDE = {
         changed: { type: 'boolean' },
         id: { type: 'string' },
         title: { type: 'string' },
+        query: { type: 'string' },
         reason: { type: 'string' },
         candidates: {
           type: 'array',
@@ -1805,7 +1821,8 @@ const MEMO_SUPERSEDE = {
     },
     render: (_args, v) => {
       if (!v?.ok) {
-        const why = v?.reason === 'no-entry' ? '没找到这条' : v?.reason === 'body-empty' ? 'body 不能为空' : v?.reason || '没改成';
+        if (v?.reason === 'no-entry') return [{ type: 'text', text: notFoundText(v) }];
+        const why = v?.reason === 'body-empty' ? 'body 不能为空' : v?.reason || '没改成';
         return [{ type: 'text', text: why }];
       }
       return [{ type: 'text', text: `已覆盖 ${v.id}（${v.bytesBefore} → ${v.bytesAfter} B），旧内容备份在 ${v.backup}` }];
@@ -1820,7 +1837,7 @@ const MEMO_SUPERSEDE = {
       memoDir: syncRefs.memoDir,
       audience: resolveAudience(args, exec),
     });
-    if (!r.ok) return { ok: false, found: r.found !== false, changed: false, ...(r.id ? { id: r.id } : {}), ...(r.reason ? { reason: r.reason } : {}), ...(r.candidates ? { candidates: r.candidates } : {}) };
+    if (!r.ok) return { ok: false, found: r.found !== false, changed: false, ...(r.id ? { id: r.id } : {}), ...(r.reason ? { reason: r.reason } : {}), query: String(args?.query ?? ''), ...(r.candidates ? { candidates: r.candidates } : {}) };
     syncOnce({ memoPath: syncRefs.memoPath, memoDir: syncRefs.memoDir, agentsPath: syncRefs.agentsPath, maxBytes: syncRefs.maxBytes });
     // 只回 schema 里有的字段（多一个宿主就判 invalid）
     const { prunedBackups, ...out } = r;
@@ -1897,13 +1914,7 @@ const MEMO_READ = {
         return [{ type: 'text', text: '这是私密条目（或原文归档），group 模式不提供；需要时在主人私聊里读。' }];
       }
       if (!value?.found) {
-        if (!String(value?.query ?? '').trim()) {
-          return [{ type: 'text', text: 'query 不能为空：给条目 id、目录序号、标题或 tags 关键词（正文不参与匹配）。' }];
-        }
-        const list = (value?.entries ?? []).map((e) => `- ${e.id}：${e.title}`).join('\n');
-        const cands = (value?.candidates ?? []).map((c) => `- ${c.id}：${c.title}（正文出现 ${c.hits} 次）`).join('\n');
-        const hint = cands ? `\n\n正文里含这个词的条目（挑准确 id 再读）：\n${cands}` : '';
-        return [{ type: 'text', text: `没找到这一条。现有条目：\n${list || '（空）'}${hint}` }];
+        return [{ type: 'text', text: notFoundText(value) }];
       }
       const head = typeof value.bytes === 'number' ? `# ${value.title}（${value.id}，${value.bytes} B）` : `# ${value.title}（${value.id}）`;
       let note = '';
@@ -3901,7 +3912,7 @@ export function rebuildSegIndex(memoDir, archiveDir) {
 }
 
 /**
- * 只修过期/缺失的段索引条目（不改别的），让 memo_index status 不再长期显示脏。
+ * 只修过期/缺失的段索引条目（不改别的），让 memo_archive_index status 不再长期显示脏。
  * 召回时本来也会懒修，这里只是让「没有召回时」也能落到磁盘上。
  */
 export function healSegIndex(memoDir, archiveDir) {
@@ -3934,7 +3945,7 @@ export function healSegIndex(memoDir, archiveDir) {
 }
 
 const MEMO_INDEX = {
-  name: 'memo_index',
+  name: 'memo_archive_index',
   description:
     '归档段索引：status 看状态，rebuild 全量重建。memo_recall 靠它跳过不可能命中的段文件（不用每次把 1.7 MB 归档读一遍）；缺的条目会边查边补，所以平时不用手动跑。',
   parameters: {

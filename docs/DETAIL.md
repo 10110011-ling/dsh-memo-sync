@@ -46,7 +46,7 @@
 `memo_weights`：按「类别基准 + 新近度 + 稳定性」给每条打分，列各层条数与上限。**只算不删**——超限才给建议名单，退役仍走 `memo_archive`（归档后还能 `memo_read`）。
 
 **9. 段索引**（v2.70，v2.70.2 改按词筛）
-归档段没有索引时，召回要把 `.memo-archive/` 全部读一遍（1~2 MB）。现在每段存一份字符集到 `_segidx.json`，召回先判断「某个查询词的所有字是否都在」才读盘：实测能跳掉 30~50% 的段。索引按 `mtime+size` 失效、缺的懒补、`memo_index status` 看未入索引/已过期、`rebuild` 全量重建；命中的段正文还有一层进程内缓存，同一进程第二次召回不再碰磁盘。
+归档段没有索引时，召回要把 `.memo-archive/` 全部读一遍（1~2 MB）。现在每段存一份字符集到 `_segidx.json`，召回先判断「某个查询词的所有字是否都在」才读盘：实测能跳掉 30~50% 的段。索引按 `mtime+size` 失效、缺的懒补、`memo_archive_index status` 看未入索引/已过期、`rebuild` 全量重建；命中的段正文还有一层进程内缓存，同一进程第二次召回不再碰磁盘。
 
 **10. 输出守卫**（v2.72）
 工具返回值注册时统一过一遍自己的 `output.schema`：未声明的字段丢掉并记一行 `schema-drop` 日志，调用照常返回。起因是 v2.70.1 加字段忘改 schema，宿主因 `additionalProperties:false` 把 `memo_recall` 整次判成 invalid——这类错现在最多是一条日志。
@@ -84,6 +84,6 @@ AGENTS.md 每个会话都注入，写坏了代价最高。所以同步不是「�
 - **摘要质量取决于模型**：长会话（十几万字符）可能撞输出预算，日志里是 `digest-budget-wall`；原话导出排在调模型之前，模型挂了不丢原文。
 - **摘要不自动触发**：`autoDigest` 的 `archive` 模式只认「会话归档」；会话一直开着就不会有当天纪要，除非手动 `memo_digest` 或改成 `idle` 模式。
 - **本地/在线自动切换（v2.76）**：`modelRoute: auto` 每 30s 探一次本地服务（`localProbeMode: ollama` 探 `/api/tags`、`openai` 探 `/v1/models`，1.5s 超时）；本地挂了只让 owner 内容降级在线，`audience=group`（非本人来源）的内容永远不出本机、本地不可用就跳过。日志里看 `route route=…` / `route-blocked reason=…` / `route-fallback`。
-- **日志与段索引维护（v2.76.3）**：`memo-sync.log` 超过 `logMaxBytes`（默认 2 MB）自动轮转到 `.1`，只留一代；空闲维护每 10 分钟顺手修一次过期的段索引（`index-healed=N`），`memo_index status` 不会再长期显示脏。
+- **日志与段索引维护（v2.76.3）**：`memo-sync.log` 超过 `logMaxBytes`（默认 2 MB）自动轮转到 `.1`，只留一代；空闲维护每 10 分钟顺手修一次过期的段索引（`index-healed=N`），`memo_archive_index status` 不会再长期显示脏。
 - **看门狗与备份顺序（v2.76.1/v2.76.2）**：单次模型调用超过 `digestTimeoutMs`（默认 120s）就 abort 请求（provider 认 `options.signal`，会断开 HTTP，ollama 随即停止生成）并抛 `model-timeout`，落在失败分支（owner 切在线、group 退避重试）；随后本地路由冷却 `digestCooldownMs`（默认 5 分钟，日志 `route-cooling`）。归档轮询改成两段：先把本轮所有待摘要会话的原话导出（幂等），再逐个摘要——模型卡死只丢纪要，不丢原话。
 - **手记与在场只服务单机**：接多人场景之前必须先把 `privacyMode` 切成 `host` 并配白名单，否则私密只靠调用方自觉。

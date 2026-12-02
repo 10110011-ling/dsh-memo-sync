@@ -703,5 +703,27 @@ if (health.status === 0 && String(health.stdout).trim() === '200') {
   fs.rmSync(root, { recursive: true, force: true });
 }
 
+// 10) 改名 + 「没找到」话术统一（read/edit/supersede 同一套）
+{
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'memo-msg-'));
+  process.env.DSH_MEMO_LOG = path.join(root, 'memo.log');
+  const dir = path.join(root, '备忘录');
+  fs.mkdirSync(dir, { recursive: true });
+  const m = await import('../index.js');
+  const ctx = { inject() {}, on() {}, tool() {}, effect() {}, logger: { info() {}, warn() {} }, setInterval() {}, onDispose() {} };
+  m.apply(ctx, { memoDir: dir, memoPath: path.join(root, '备忘录.md'), agentsPath: path.join(root, 'AGENTS.md') });
+  const names = m.MEMO_TOOLS.map((t) => t.name);
+  check('改名: 段索引叫 memo_archive_index', names.includes('memo_archive_index') && !names.includes('memo_index'), names.join(','));
+  const T = Object.fromEntries(m.MEMO_TOOLS.map((t) => [t.name, t]));
+  await T.memo_append.execute({ text: '虚拟机没开成，WSL 没有发行版', topic: '记录' }, { sessionId: 'abcd1234' });
+  const miss = await T.memo_read.execute({ query: 'WSL' }, { sessionId: 'abcd1234' });
+  const readText = T.memo_read.output.render({ query: 'WSL' }, miss).map((x) => x.text).join(' ');
+  check('话术: read 未命中含 query 和候选', readText.includes('没找到这个条目') && readText.includes('记录'), readText.slice(0, 80));
+  const sup = await T.memo_supersede.execute({ query: 'WSL', body: '# x' }, { sessionId: 'abcd1234' });
+  const supText = T.memo_supersede.output.render({ query: 'WSL' }, sup).map((x) => x.text).join(' ');
+  check('话术: supersede 与 read 同一套措辞', supText.includes('没找到这个条目') && supText.includes('记录'), supText.slice(0, 80));
+  fs.rmSync(root, { recursive: true, force: true });
+}
+
 console.log(failed === 0 ? '\nALL PASS' : '\nFAILED ' + failed);
 process.exit(failed === 0 ? 0 : 1);
