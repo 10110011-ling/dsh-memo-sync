@@ -1,0 +1,5 @@
+selfcheck: PASS (ALL PASS)
+smoke: 18 次调用，抛错 0，schema 外字段 0
+real: 条目 43，路径缺失 0，冲突提示 3，权重超限层 0，最长条目 changelog(15495B) 可分页=false，召回候选 5
+copy: edit=ok，backup列表=1，restore=ok，export=47，weights.apply=0
+总耗时 1.5s  build=2.76.23

@@ -773,6 +773,11 @@ if (health.status === 0 && String(health.stdout).trim() === '200') {
   fs.writeFileSync(path.join(dir, '状态.md'), '---\nid: 状态\ntitle: 状态\ntags: 状态\nlayer: fact\norder: 1\n---\n\n# 状态\n\n- 2026-11-01 服务已停止\n- 2026-11-20 服务在跑\n');
   const lint = await T.memo_lint.execute({}, exec);
   check('冲突: 同一段互斥状态被报出来', lint.conflictCount >= 1 && (lint.conflicts ?? []).some((c) => c.id === '状态'), JSON.stringify(lint.conflicts ?? []).slice(0, 120));
+  // 反向用例：不同主语的互斥词不该算冲突（真实库里「已停止但文件保留」vs 标题「还在跑的东西」就是这种）
+  fs.writeFileSync(path.join(dir, '误报.md'), '---\nid: 误报\ntitle: 误报\ntags: 测试\nlayer: fact\norder: 9\n---\n\n# 误报\n\n# 还在跑的东西\n\n- SnowLuma 已停止但文件保留\n');
+  const lint2 = m.conflictScan(dir);
+  check('冲突: 不同主语不误报', !lint2.some((c) => c.id === '误报'), JSON.stringify(lint2.map((c) => c.id)));
+  fs.rmSync(path.join(dir, '误报.md'), { force: true });
   const lintText = T.memo_lint.output.render({}, lint).map((x) => x.text).join(' ');
   check('冲突: 渲染里给出处置建议', lintText.includes('memo_supersede'), lintText.slice(0, 100));
   // P4：造超限的 daily 层（cap 12），且都超过 7 天保护期

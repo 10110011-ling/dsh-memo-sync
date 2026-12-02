@@ -63,7 +63,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.76.23+ship';
+const BUILD = '2.76.24+ship';
 
 export const inject = ['tools'];
 
@@ -3027,8 +3027,18 @@ export function touchedFiles(memoDir, sessionId) {
  */
 const OPPOSITE_PAIRS = [
   ['已停止', '在跑'], ['停止', '运行'], ['关闭', '开启'], ['已删除', '保留'],
-  ['禁用', '启用'], ['失败', '成功'], ['不可用', '可用'], ['下线', '上线'],
+  ['禁用', '启用'], ['不可用', '可用'], ['下线', '上线'],
 ];
+/** 抽汉字 bigram（去掉互斥词本身和常见虚词），用来判断两行是不是在说同一个主语。 */
+function subjectBigrams(line, exclude) {
+  const cleaned = String(line).replace(exclude, ' ').replace(/[\s\-*|#>`，。；：、（）()\[\]【】]/g, '');
+  const out = new Set();
+  for (let i = 0; i + 2 <= cleaned.length; i += 1) {
+    const bg = cleaned.slice(i, i + 2);
+    if (/^[\u4e00-\u9fa5]{2}$/.test(bg) && !/^(已经|什么|这个|那个|可以|如果|因为|所以|但是|还是|没有|就是)$/.test(bg)) out.add(bg);
+  }
+  return out;
+}
 export function conflictScan(memoDir) {
   const out = [];
   for (const e of listEntries(memoDir)) {
@@ -3039,9 +3049,14 @@ export function conflictScan(memoDir) {
     for (const [a, b] of OPPOSITE_PAIRS) {
       const la = lines.findIndex((l) => l.includes(a));
       const lb = lines.findIndex((l) => l.includes(b));
-      if (la >= 0 && lb >= 0 && la !== lb) {
-        pairs.push({ pair: a + ' / ' + b, a: lines[la].trim().slice(0, 60), b: lines[lb].trim().slice(0, 60) });
-      }
+      if (la < 0 || lb < 0 || la === lb) continue;
+      // 两行得在说同一个主语：共享至少一个实词 bigram，否则「已停止但文件保留」和标题「还在跑的东西」也会被算成冲突
+      const A = subjectBigrams(lines[la], a);
+      const B = subjectBigrams(lines[lb], b);
+      let shared = '';
+      for (const bg of A) if (B.has(bg)) { shared = bg; break; }
+      if (!shared) continue;
+      pairs.push({ pair: a + ' / ' + b, a: lines[la].trim().slice(0, 60), b: lines[lb].trim().slice(0, 60), subject: shared });
     }
     if (pairs.length) out.push({ id: e.id, title: e.title, pairs: pairs.slice(0, 3) });
   }
@@ -3747,7 +3762,7 @@ const MEMO_LINT = {
                 items: {
                   type: 'object',
                   additionalProperties: false,
-                  properties: { pair: { type: 'string' }, a: { type: 'string' }, b: { type: 'string' } },
+                  properties: { pair: { type: 'string' }, a: { type: 'string' }, b: { type: 'string' }, subject: { type: 'string' } },
                 },
               },
             },
@@ -3767,7 +3782,7 @@ const MEMO_LINT = {
       if (!v?.ok) return [{ type: 'text', text: '检查失败' }];
       const conflictBlock = (v.conflictCount ?? 0)
         ? `\n\n可能是并存的旧结论（${v.conflictCount} 条）：\n` +
-          (v.conflicts ?? []).slice(0, 6).map((c) => `- ${c.id}：` + (c.pairs ?? []).map((p) => `${p.pair}（「${p.a}」/「${p.b}」）`).join('；')).join('\n') +
+          (v.conflicts ?? []).slice(0, 6).map((c) => `- ${c.id}：` + (c.pairs ?? []).map((p) => `${p.pair}（同指「${p.subject}」：「${p.a}」/「${p.b}」）`).join('；')).join('\n') +
           '\n\n_这些条目里同时写着互斥状态。确认哪个对之后用 memo_supersede 整条覆盖，别再追加一条。_'
         : '';
       if (!v.missingCount) return [{ type: 'text', text: `扫了 ${v.scanned} 条，检查 ${v.checked} 个路径，全部存在。${conflictBlock}` }];
