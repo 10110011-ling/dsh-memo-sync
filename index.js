@@ -58,21 +58,27 @@ const LAYERS = {
   emotion: { rank: 4, staleDays: 14 },
 };
 
+/**
+ * 条目归属：owner / shared / room:<id>。
+ * 插件不认识 QQ、Discord、群号这些具体平台——room 就是一个不透明的「房间 id」，由接入层提供。
+ * 旧写法 group:<id> 视为同样的东西（别名，不再写入）。
+ */
 function audienceTagOf(data) {
   const raw = String(data?.audience ?? '').trim().toLowerCase();
   if (raw === 'owner' || raw === 'shared') return raw;
-  if (/^group:.+$/.test(raw)) return raw;
+  const room = /^(?:room|group):(.+)$/.exec(raw);
+  if (room) return 'room:' + room[1];
   // 老字段兼容：private 视为 owner，其余仍按 shared（保持旧行为，不把老条目突然藏起来）
   return String(data?.visibility ?? '').trim().toLowerCase() === 'private' ? 'owner' : 'shared';
 }
 
 /** 这条记忆能不能在当前场景读：owner 全读；group 只读 shared 或本群的；没有 group 上下文就读不到 group 条目。 */
-export function canRead(entry, audience, group = '') {
+export function canRead(entry, audience, room = '') {
   const tag = entry?.audienceTag || 'shared';
   if (tag === 'shared') return true;
   if (audience !== 'group') return true; // owner 场景：全部可读
   if (tag === 'owner') return false;
-  if (tag.startsWith('group:')) return group && tag === 'group:' + group;
+  if (tag.startsWith('room:')) return Boolean(room) && tag === 'room:' + room;
   return false;
 }
 function layerOf(raw) {
@@ -80,7 +86,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.76.26+ship';
+const BUILD = '2.76.27+ship';
 
 export const inject = ['tools'];
 
@@ -1052,7 +1058,8 @@ export function appendMemo(options = {}) {
   const scope = String(options.scope ?? '').trim();
   // 归属三档：owner / shared / group:<群号>；没写就按 visibility（private→owner，其余 shared）保持旧行为
   const rawAud = String(options.audienceTag ?? '').trim().toLowerCase();
-  const audienceTag = rawAud === 'owner' || rawAud === 'shared' || /^group:.+$/.test(rawAud) ? rawAud : visibility === 'private' ? 'owner' : 'shared';
+  const roomTag = /^(?:room|group):(.+)$/.exec(rawAud);
+  const audienceTag = roomTag ? 'room:' + roomTag[1] : rawAud === 'owner' || rawAud === 'shared' ? rawAud : visibility === 'private' ? 'owner' : 'shared';
   const source = String(options.source ?? '').trim().slice(0, 32);
   // 事件分重要/不重要：important（或 importance=high）落成行首的 ★，普通事件不带标记。
   const important = String(options.importance ?? '').toLowerCase() === 'high' || options.important === true;
@@ -1283,13 +1290,13 @@ export function readEntry(options = {}) {
   }
   const entries = listEntries(memoDir);
   const entry = resolveEntry(entries, options.query);
-  if (entry && !canRead(entry, audience, options.group)) {
+  if (entry && !canRead(entry, audience, String(options.room ?? options.group ?? ''))) {
     return { ok: false, found: false, private: true, id: entry.id, title: entry.title };
   }
   if (!entry) {
     // 退役条目：_archive/ 里不再进目录，但按 id 仍能读（遗忘 ≠ 删除）
     const retired = resolveEntry(listEntries(path.join(memoDir, ARCHIVE_SUBDIR)), options.query);
-    if (retired && !canRead(retired, audience, options.group)) {
+    if (retired && !canRead(retired, audience, String(options.room ?? options.group ?? ''))) {
       return { ok: false, found: false, private: true, id: retired.id, title: retired.title };
     }
     if (retired) {
@@ -1325,7 +1332,7 @@ export function editEntry(options = {}) {
     const c = candidateEntries(memoDir, entries, options.query);
     return { ok: false, found: false, changed: false, reason: 'no-entry', ...(c.length ? { candidates: c } : {}) };
   }
-  if (!canRead(entry, audience, options.group)) {
+  if (!canRead(entry, audience, String(options.room ?? options.group ?? ''))) {
     return { ok: false, found: false, changed: false, private: true, id: entry.id, title: entry.title };
   }
   const find = String(options.find ?? '');
@@ -1389,7 +1396,7 @@ export function supersedeEntry(options = {}) {
     const c = candidateEntries(memoDir, entries, options.query);
     return { ok: false, found: false, changed: false, reason: 'no-entry', ...(c.length ? { candidates: c } : {}) };
   }
-  if (!canRead(entry, audience, options.group)) {
+  if (!canRead(entry, audience, String(options.room ?? options.group ?? ''))) {
     return { ok: false, found: false, changed: false, private: true, id: entry.id, title: entry.title };
   }
   const body = String(options.body ?? '').trim();
@@ -1710,7 +1717,8 @@ const MEMO_EDIT = {
       query: { type: 'string', description: '必须能唯一定位：id、序号、标题或 tags 关键词（不搜正文；找不到会回 candidates 供你挑准确 id）。' },
       find: { type: 'string', description: '要被替换的原文片段（必须在文件里唯一出现）。' },
       replace: { type: 'string', description: '替换成什么；省略 = 删掉这段。' },
-      audience: { type: 'string', description: 'owner（默认）/ group（组模式拒绝私密条目）。' },
+      audience: { type: 'string', description: 'owner（默认）/ group（群/房间场景：按条目归属过滤）。' },
+      room: { type: 'string', description: '可选：当前房间 id。audience="group" 时，只有标成 room:<同一 id> 的条目能读到；插件不认识具体平台，群号/频道号由接入层传。' },
     },
     required: ['query', 'find'],
     additionalProperties: false,
@@ -1776,7 +1784,7 @@ const MEMO_EDIT = {
       memoPath: syncRefs.memoPath,
       memoDir: syncRefs.memoDir,
       audience,
-      group: args?.group,
+      room: String(args?.room ?? args?.group ?? ''),
     });
     if (!r.ok) {
       return {
@@ -1821,7 +1829,8 @@ const MEMO_SUPERSEDE = {
       query: { type: 'string', description: '必须能唯一定位：id、序号、标题或 tags 关键词（不搜正文；找不到会回 candidates 供你挑准确 id）。' },
       title: { type: 'string', description: '新标题（省略 = 保留原标题）。' },
       body: { type: 'string', description: '新正文（markdown，省略标题行）；会整体替换旧正文。' },
-      audience: { type: 'string', description: 'owner（默认）/ group（组模式拒绝私密条目）。' },
+      audience: { type: 'string', description: 'owner（默认）/ group（群/房间场景：按条目归属过滤）。' },
+      room: { type: 'string', description: '可选：当前房间 id。audience="group" 时，只有标成 room:<同一 id> 的条目能读到；插件不认识具体平台，群号/频道号由接入层传。' },
     },
     required: ['query', 'body'],
     additionalProperties: false,
@@ -1893,6 +1902,7 @@ const MEMO_READ = {
         type: 'string',
         description: 'owner（默认，主人私聊）/ group（多人场景：私密条目与原文归档都读不到）。',
       },
+      room: { type: 'string', description: '可选：当前房间 id。audience="group" 时，只有 audience 标成 room:<同一 id> 的条目能读到。插件不认识具体平台，群号/频道号由接入层传。' },
       cursor: {
         type: 'string',
         description: '可选：分页游标（形如 "0:16000"）。把上一次返回的 prev 或 next 原样传进来，就能读到上一页/下一页；不传时 daily 条目给最新一页、其它给开头。',
@@ -1967,7 +1977,7 @@ const MEMO_READ = {
     const audience = resolveAudience(args, exec);
     const cursor = typeof args?.cursor === 'string' && args.cursor.trim() ? args.cursor.trim() : undefined;
     const archive = readArchiveEntry(args?.query, audience, cursor);
-    const r = archive ?? readEntry({ query: args?.query, memoPath: syncRefs.memoPath, memoDir: syncRefs.memoDir, audience, group: args?.group, cursor });
+    const r = archive ?? readEntry({ query: args?.query, memoPath: syncRefs.memoPath, memoDir: syncRefs.memoDir, audience, room: String(args?.room ?? args?.group ?? ''), cursor });
     if (r?.private) {
       return { ok: false, found: false, private: true };
     }
@@ -2005,7 +2015,8 @@ const MEMO_LIST = {
     type: 'object',
     properties: {
       query: { type: 'string', description: '可选：只看标题或关键词命中的条目。' },
-      audience: { type: 'string', description: 'owner（默认）/ group（多人场景：私密条目整条不列出）。' },
+      audience: { type: 'string', description: 'owner（默认）/ group（群/房间场景：按条目归属过滤，私密条目不列出）。' },
+      room: { type: 'string', description: '可选：当前房间 id。audience="group" 时，只有标成 room:<同一 id> 的条目能读到；插件不认识具体平台，群号/频道号由接入层传。' },
       limit: { type: 'number', description: '可选：这次最多列几条（默认 100，上限 500）。条目多时配合 offset 翻页，别一次把上千条倒出来。' },
       offset: { type: 'number', description: '可选：跳过前几条（默认 0）。' },
     },
@@ -2058,7 +2069,7 @@ const MEMO_LIST = {
     const matched = q
       ? all.filter((e) => e.id.toLowerCase().includes(q) || e.title.toLowerCase().includes(q) || e.tags.some((t) => t.toLowerCase().includes(q)))
       : all;
-    const visible = matched.filter((e) => canRead(e, audience, args?.group));
+    const visible = matched.filter((e) => canRead(e, audience, String(args?.room ?? args?.group ?? '')));
     // 分页：条目多了不能一次倒出来（1000 条会把上下文塞爆）
     const limit = Math.min(500, Math.max(1, Number(args?.limit) > 0 ? Math.floor(Number(args.limit)) : 100));
     const offset = Math.max(0, Number(args?.offset) > 0 ? Math.floor(Number(args.offset)) : 0);
@@ -3553,7 +3564,8 @@ const MEMO_RECALL = {
       includeArchive: { type: 'boolean', description: '是否去原文归档里找（默认 true）。' },
       includeRecent: { type: 'boolean', description: '把 7 天内推过的候选也列出来（默认 false，会列在 suppressed 里）。' },
       mark: { type: 'boolean', description: '把这次返回的候选标记为「已提过」（默认 false）。准备真的说出来时传 true。' },
-      audience: { type: 'string', description: 'owner（默认，主人私聊）/ group（多人场景：跳过 visibility=private 的条目，且不搜原文归档）。' },
+      audience: { type: 'string', description: 'owner（默认，主人私聊）/ group（群/房间场景：按条目归属过滤，且不搜原文归档）。' },
+      room: { type: 'string', description: '可选：当前房间 id。audience="group" 时，只有标成 room:<同一 id> 的条目能读到；插件不认识具体平台，群号/频道号由接入层传。' },
       speaker: { type: 'string', description: 'any（默认）/ user（只找用户说过的）/ assistant（只找助手说过的，「你说过…」用这个）。只作用于原文归档。' },
       file: { type: 'string', description: '可选：只找绑定到这个文件（scope: file:路径）的条目；不传则用本会话碰过的文件。' },
     },

@@ -837,19 +837,22 @@ if (health.status === 0 && String(health.stdout).trim() === '200') {
   const exec = { sessionId: 'abcd1234' };
   await T.memo_append.execute({ text: '只给主人看的事', topic: '主人事', audienceTag: 'owner' }, exec);
   await T.memo_append.execute({ text: '可以公开的事', topic: '公开事', audienceTag: 'shared' }, exec);
-  await T.memo_append.execute({ text: '一群的事', topic: '一群事', audienceTag: 'group:111' }, exec);
+  await T.memo_append.execute({ text: '一群的事', topic: '一群事', audienceTag: 'room:111' }, exec);
   await T.memo_append.execute({ text: '默认的事', topic: '默认事' }, exec);
-  const g = (q, group) => T.memo_read.execute({ query: q, audience: 'group', group }, exec);
+  const g = (q, room) => T.memo_read.execute({ query: q, audience: 'group', room }, exec);
   check('归属: owner 条目群聊读不到', (await g('主人事', '111')).found === false);
   check('归属: shared 条目群聊能读', (await g('公开事', '111')).found === true);
   check('归属: 本群条目本群能读', (await g('一群事', '111')).found === true);
   check('归属: 别的群读不到本群条目', (await g('一群事', '222')).found === false);
   check('归属: 不传 tag 保持旧行为（群可读）', (await g('默认事', '111')).found === true);
   check('归属: owner 场景全都能读', (await T.memo_read.execute({ query: '主人事' }, exec)).found === true);
-  const listed = await T.memo_list.execute({ audience: 'group', group: '111' }, exec);
+  const listed = await T.memo_list.execute({ audience: 'group', room: '111' }, exec);
   const ids = (listed.entries ?? []).map((e) => e.id);
+  // 旧写法 group:<id> 要当 room:<id> 一样能读
+  fs.writeFileSync(path.join(dir, '旧写法.md'), '---\nid: 旧写法\ntitle: 旧写法\nlayer: fact\norder: 99\naudience: group:111\n---\n\n# 旧写法\n\n旧标签\n');
+  check('归属: 旧 group:<id> 标签仍可读', (await g('旧写法', '111')).found === true);
   check('归属: group 列表按归属过滤', ids.includes('公开事') && ids.includes('一群事') && !ids.includes('主人事'), JSON.stringify(ids));
-  const rec = await T.memo_recall.execute({ cue: '只给主人看', audience: 'group', group: '111' }, exec);
+  const rec = await T.memo_recall.execute({ cue: '只给主人看', audience: 'group', room: '111' }, exec);
   check('归属: group 召回不泄露 owner', !(rec.entries ?? []).some((e) => e.id === '主人事'));
   fs.rmSync(root, { recursive: true, force: true });
 }
