@@ -63,7 +63,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.76.20+ship';
+const BUILD = '2.76.21+ship';
 
 export const inject = ['tools'];
 
@@ -651,6 +651,8 @@ export function buildIndex(entries, status, memoDir, builtAt, maxBytes) {
   }
   const here = presenceLine(memoDir);
   if (here) lines.push('', here);
+  const overlap = overlapLine(memoDir);
+  if (overlap) lines.push('', overlap);
   const persona = readPersona(memoDir);
   if (persona) {
     lines.push('', `**近况**：${persona}`);
@@ -4081,6 +4083,31 @@ const MEMO_WEIGHTS = {
   },
 };
 
+/**
+ * 近 30 分钟被 ≥2 个会话碰过的文件——直接写一行进 AGENTS 注入块。
+ * 以前只有 memo_board 能看，没人会主动查；撞车这种事要在改之前看到才有用。
+ */
+function overlapLine(memoDir, windowMs = 30 * 60000) {
+  const data = readTouch(memoDir);
+  const now = Date.now();
+  const byFile = new Map();
+  for (const [sid, v] of Object.entries(data || {})) {
+    if (!v || typeof v !== 'object') continue;
+    if (now - Number(v.at || 0) > windowMs) continue;
+    for (const f of Array.isArray(v.files) ? v.files : []) {
+      const arr = byFile.get(f) ?? [];
+      arr.push(String(sid).slice(0, 8));
+      byFile.set(f, arr);
+    }
+  }
+  const hits = [...byFile].filter(([, sids]) => new Set(sids).size >= 2);
+  if (!hits.length) return '';
+  const [file, sids] = hits[0];
+  const uniq = [...new Set(sids)];
+  const more = hits.length > 1 ? `（另有 ${hits.length - 1} 个文件也重叠）` : '';
+  return `> ⚠️ 并发提醒：${uniq.slice(0, 2).join('、')} 都在动 \`${file}\`${more} —— 改前先用 memo_board 看谁在动哪块。`;
+}
+
 // ---------------------------------------------------------------- 对话摘要（digest）
 
 const DIGEST_FILE = "对话摘要.md";
@@ -5985,7 +6012,112 @@ export function apply(ctx, config = {}) {
   });
 }
 
-export const MEMO_TOOLS = [MEMO_APPEND, MEMO_EDIT, MEMO_SUPERSEDE, MEMO_READ, MEMO_LIST, MEMO_ARCHIVE, MEMO_STAR, MEMO_RECALL, MEMO_SYNC, MEMO_DIGEST, MEMO_DIARY, MEMO_LINT, MEMO_BOARD, MEMO_PICK, MEMO_WEIGHTS, MEMO_INDEX];
+const MEMO_BACKUP = {
+  name: 'memo_backup',
+  description: '查看和回滚编辑备份。memo_edit / memo_supersede 改之前都会把原文存到 .memo-bankups/（默认留 30 天），但以前只能手动翻目录。action="list" 列备份，"read" 看某份备份全文，"restore" 把某份备份写回条目（写回前会先把当前内容也备份一次，不是单向操作）。group 模式拒绝——备份里可能有私密内容。',
+  parameters: {
+    type: 'object',
+    properties: {
+      action: { type: 'string', enum: ['list', 'read', 'restore'], description: 'list 列备份（默认）/ read 读一份 / restore 写回一份。' },
+      id: { type: 'string', description: 'list 时只看这个条目的备份。' },
+      file: { type: 'string', description: 'read / restore 时要操作的备份文件名（从 list 里拿，只接受文件名，不接受路径）。' },
+      limit: { type: 'number', description: 'list 最多列几条（默认 50，上限 200）。' },
+    },
+    additionalProperties: false,
+  },
+  output: {
+    schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        ok: { type: 'boolean' },
+        action: { type: 'string' },
+        id: { type: 'string' },
+        file: { type: 'string' },
+        reason: { type: 'string' },
+        total: { type: 'number' },
+        entries: {
+          type: 'array',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            properties: { id: { type: 'string' }, file: { type: 'string' }, bytes: { type: 'number' }, mtime: { type: 'number' } },
+          },
+        },
+        text: { type: 'string' },
+        truncated: { type: 'boolean' },
+        restored: { type: 'boolean' },
+        sync: {
+          type: 'object',
+          additionalProperties: false,
+          properties: { ok: { type: 'boolean' }, changed: { type: 'boolean' }, agentsBytes: { type: 'number' } },
+        },
+      },
+    },
+    render: (_args, v) => {
+      if (!v?.ok) return [{ type: 'text', text: v?.reason === 'private' ? '备份可能含私密内容，group 模式不提供。' : v?.reason === 'no-backup' ? '没有这个备份文件（文件名从 list 里拿）。' : '没找到条目 ' + (v?.id || '') + '。' }];
+      if (v.action === 'list') {
+        const rows = (v.entries ?? []).map((e) => '- ' + e.file + '（' + e.bytes + ' B，' + new Date(e.mtime).toISOString().slice(0, 16).replace('T', ' ') + '）');
+        const more = v.total > (v.entries ?? []).length ? '\n\n_只列了 ' + (v.entries ?? []).length + '/' + v.total + ' 条，用 limit 或 id 缩小范围。_' : '';
+        return [{ type: 'text', text: (rows.length ? '备份：\n' + rows.join('\n') : '没有备份。') + more }];
+      }
+      if (v.action === 'read') return [{ type: 'text', text: v.text + (v.truncated ? '\n\n_（备份较长，只显示前 16 KB）_' : '') }];
+      return [{ type: 'text', text: '已把 ' + v.file + ' 写回 ' + v.id + '（写回前的当前内容也备份了一份）。' }];
+    },
+  },
+  async execute(args, exec) {
+    const audience = resolveAudience(args, exec);
+    const memoDir = syncRefs.memoDir;
+    const action = String(args?.action ?? 'list') === 'read' ? 'read' : String(args?.action ?? 'list') === 'restore' ? 'restore' : 'list';
+    if (audience === 'group') return { ok: false, action, reason: 'private' };
+    const backupRoot = path.dirname(syncRefs.memoPath || memoDir);
+    const dir = path.join(backupRoot, BANKUP_DIR);
+    let names = [];
+    try { names = fs.readdirSync(dir).filter((n) => n.endsWith('.md')); } catch {}
+    const rows = [];
+    for (const name of names) {
+      const file = path.join(dir, name);
+      let st;
+      try { st = fs.statSync(file); } catch { continue; }
+      const id = name.replace(/-\d{4}-\d{2}-\d{2}T\d{6}(?:-\d+)?\.md$/, '');
+      rows.push({ id, file: name, bytes: st.size, mtime: Math.round(st.mtimeMs) });
+    }
+    rows.sort((a, b) => b.mtime - a.mtime);
+    if (action === 'list') {
+      const want = String(args?.id ?? '').trim();
+      const filtered = want ? rows.filter((r) => r.id === want) : rows;
+      const limit = Math.min(200, Math.max(1, Number(args?.limit) > 0 ? Math.floor(Number(args.limit)) : 50));
+      return { ok: true, action, total: filtered.length, entries: filtered.slice(0, limit) };
+    }
+    const file = path.basename(String(args?.file ?? '').trim());
+    const src = path.join(dir, file);
+    const hit = rows.find((r) => r.file === file);
+    if (!file || !hit || !fs.existsSync(src)) return { ok: false, action, reason: 'no-backup', file };
+    if (action === 'read') {
+      const raw = readIfExists(src) ?? '';
+      const truncated = Buffer.byteLength(raw, 'utf8') > 16 * 1024;
+      return { ok: true, action, id: hit.id, file, text: truncated ? clipUtf8(raw, 16 * 1024) : raw, truncated };
+    }
+    // restore：先把当前内容备份一份，再写回（不是单向覆盖）
+    const entries = listEntries(memoDir);
+    const entry = resolveEntry(entries, hit.id);
+    if (!entry) return { ok: false, action, reason: 'no-entry', id: hit.id, file };
+    const current = readIfExists(entry.file) ?? '';
+    try {
+      if (current) {
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, entry.id + '-' + stamp().replace(/[: ]/g, '') + '.md'), current, 'utf8');
+      }
+      writeAtomic(entry.file, fs.readFileSync(src, 'utf8'));
+    } catch (error) {
+      return { ok: false, action, reason: 'write-failed', id: hit.id, file };
+    }
+    pruneBackups(memoDir);
+    const s = syncOnce({ memoPath: syncRefs.memoPath, memoDir, agentsPath: syncRefs.agentsPath, maxBytes: syncRefs.maxBytes });
+    return { ok: true, action, id: entry.id, file, restored: true, sync: { ok: Boolean(s.ok), changed: Boolean(s.changed), ...(typeof s.agentsBytes === 'number' ? { agentsBytes: s.agentsBytes } : {}) } };
+  },
+};
+export const MEMO_TOOLS = [MEMO_APPEND, MEMO_EDIT, MEMO_SUPERSEDE, MEMO_READ, MEMO_LIST, MEMO_ARCHIVE, MEMO_STAR, MEMO_RECALL, MEMO_SYNC, MEMO_DIGEST, MEMO_DIARY, MEMO_LINT, MEMO_BOARD, MEMO_PICK, MEMO_WEIGHTS, MEMO_INDEX, MEMO_BACKUP];
 
 /**
  * 测试句柄：只有 DSH_MEMO_TEST=1 时才挂内容，平时是 null。

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "记忆",
-    "description": "目录式长期记忆：一个主题一个文件（备忘录/），注入 AGENTS.md 的只有自动生成的目录页，正文按需 memo_read。按 core/fact/skill/daily/emotion 分层，超期只标 ⏳ 不删；人格与当前状态有固定位置。原文归档在 .memo-archive/（每 30 条一段），只留真正说过的话；对话纪要三段式、超 16 KB 折进折叠层。会话视图带 3D 星图，另有只读网页 http://127.0.0.1:8791/ 翻原话。16 个工具：memo_list / memo_read / memo_append / memo_edit / memo_supersede / memo_archive / memo_recall / memo_digest / memo_diary / memo_pick / memo_weights / memo_sync / memo_star / memo_lint / memo_board / memo_archive_index。v2.76 起摘要可在本地与在线之间自动切换（modelRoute: auto；localProbeMode: ollama | openai），单次调用超 120 秒自动中止并冷却本地；audience=group 的内容永不外发。"
+    "description": "目录式长期记忆：一个主题一个文件（备忘录/），注入 AGENTS.md 的只有自动生成的目录页，正文按需 memo_read。按 core/fact/skill/daily/emotion 分层，超期只标 ⏳ 不删；人格与当前状态有固定位置。原文归档在 .memo-archive/（每 30 条一段），只留真正说过的话；对话纪要三段式、超 16 KB 折进折叠层。会话视图带 3D 星图，另有只读网页 http://127.0.0.1:8791/ 翻原话。17 个工具：memo_list / memo_read / memo_append / memo_edit / memo_supersede / memo_archive / memo_backup / memo_recall / memo_digest / memo_diary / memo_pick / memo_weights / memo_sync / memo_star / memo_lint / memo_board / memo_archive_index。v2.76 起摘要可在本地与在线之间自动切换（modelRoute: auto；localProbeMode: ollama | openai），单次调用超 120 秒自动中止并冷却本地；audience=group 的内容永不外发。"
   }
 }

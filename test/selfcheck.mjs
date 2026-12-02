@@ -359,7 +359,7 @@ if (health.status === 0 && String(health.stdout).trim() === '200') {
   check('guard: 重复包装是幂等的', again === wrapped && v2.ok === true, 'calls=' + calls);
 
   // 加了工具就同步改这个数（v2.75 起 memo_supersede 是第 16 个）
-  check('guard: 16 个工具都声明了 output.schema', MEMO_TOOLS.length === 16 && MEMO_TOOLS.every((t) => t.output && t.output.schema), 'tools=' + MEMO_TOOLS.length);
+  check('guard: 每个工具都声明了 output.schema', MEMO_TOOLS.length === 17 && MEMO_TOOLS.every((t) => t.output && t.output.schema), 'tools=' + MEMO_TOOLS.length);
 }
 
 // 11) 摘要模型解析：显式 > 配置 > 主模型（v2.73）
@@ -722,6 +722,40 @@ if (health.status === 0 && String(health.stdout).trim() === '200') {
   const sup = await T.memo_supersede.execute({ query: 'WSL', body: '# x' }, { sessionId: 'abcd1234' });
   const supText = T.memo_supersede.output.render({ query: 'WSL' }, sup).map((x) => x.text).join(' ');
   check('话术: supersede 与 read 同一套措辞', supText.includes('没找到这个条目') && supText.includes('记录'), supText.slice(0, 80));
+  fs.rmSync(root, { recursive: true, force: true });
+}
+
+// 11) 备份可看可回滚（P1）；并发提醒进注入块（P6）
+{
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'memo-bak-'));
+  process.env.DSH_MEMO_LOG = path.join(root, 'memo.log');
+  const dir = path.join(root, '备忘录');
+  const agents = path.join(root, 'AGENTS.md');
+  fs.mkdirSync(dir, { recursive: true });
+  const m = await import('../index.js');
+  const ctx = { inject() {}, on() {}, tool() {}, effect() {}, logger: { info() {}, warn() {} }, setInterval() {}, onDispose() {} };
+  m.apply(ctx, { memoDir: dir, memoPath: path.join(root, '备忘录.md'), agentsPath: agents });
+  const T = Object.fromEntries(m.MEMO_TOOLS.map((t) => [t.name, t]));
+  const exec = { sessionId: 'abcd1234' };
+  await T.memo_append.execute({ text: '原始结论：服务已停止', topic: '状态' }, exec);
+  await T.memo_edit.execute({ query: '状态', find: '服务已停止', replace: '服务在跑' }, exec);
+  const list = await T.memo_backup.execute({ action: 'list' }, exec);
+  check('备份: 列得出历史版本', (list.entries ?? []).length >= 1 && list.entries[0].id === '状态', JSON.stringify(list.entries?.[0] ?? null));
+  const one = await T.memo_backup.execute({ action: 'read', file: list.entries[0].file }, exec);
+  check('备份: 能读到旧内容', String(one.text).includes('服务已停止'));
+  const back = await T.memo_backup.execute({ action: 'restore', file: list.entries[0].file }, exec);
+  const now = m.readEntry({ memoDir: dir, query: '状态' });
+  check('备份: restore 写回旧内容', back.ok === true && String(now.text).includes('服务已停止') && !String(now.text).includes('服务在跑'));
+  const list2 = await T.memo_backup.execute({ action: 'list' }, exec);
+  check('备份: 回滚前也备份了当前内容', (list2.entries ?? []).length >= 2);
+  const grouped = await T.memo_backup.execute({ action: 'list', audience: 'group' }, { sessionId: 'abcd1234' });
+  check('备份: group 模式拒绝', grouped.ok === false && grouped.reason === 'private');
+  // P6：两个会话 30 分钟内碰同一文件 → 注入块里出现提醒
+  const touch = { aaaa1111: { files: ['src/x.ts'], at: Date.now() }, bbbb2222: { files: ['src/x.ts'], at: Date.now() } };
+  fs.writeFileSync(path.join(dir, '_touch.json'), JSON.stringify(touch));
+  m.syncOnce({ memoDir: dir, memoPath: path.join(root, '备忘录.md'), agentsPath: agents, maxBytes: 8192 });
+  const injected = fs.readFileSync(agents, 'utf8');
+  check('并发提醒: 进 AGENTS 注入块', injected.includes('并发提醒') && injected.includes('src/x.ts'), injected.slice(-200));
   fs.rmSync(root, { recursive: true, force: true });
 }
 
