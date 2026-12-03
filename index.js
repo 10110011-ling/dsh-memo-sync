@@ -86,7 +86,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.76.36+ship';
+const BUILD = '2.76.37+ship';
 
 export const inject = ['tools'];
 
@@ -1110,15 +1110,35 @@ const TRACE_DIR = '.memo-trace';
 const TRACE_RETENTION_DAYS = 14;
 
 /** 记一次模型调用的成本：provider/model/输入输出字符 + 供应商报的 token（有就记）。 */
+/**
+ * 成本账裁剪：明细只留最近 limit 条，更早的按自然月汇总进 months。
+ * 丢掉的是「某一次调用」的明细，留下的是每月总量——总账不会因为裁剪而变少。
+ */
+export function trimCostDb(db, limit = 2000) {
+  const calls = Array.isArray(db?.calls) ? db.calls : [];
+  if (calls.length <= limit) return db;
+  const dropped = calls.slice(0, calls.length - limit);
+  const months = { ...(db.months ?? {}) };
+  for (const c of dropped) {
+    const key = new Date(c.at).toISOString().slice(0, 7);
+    const m = months[key] ?? { calls: 0, inputChars: 0, outputChars: 0, tokens: 0 };
+    m.calls += 1;
+    m.inputChars += c.inputChars || 0;
+    m.outputChars += c.outputChars || 0;
+    m.tokens += c.tokens && Number.isFinite(c.tokens.total_tokens) ? c.tokens.total_tokens : 0;
+    months[key] = m;
+  }
+  return { ...db, months, calls: calls.slice(-limit) };
+}
 export function recordCost({ memoDir, provider, model, inputChars = 0, outputChars = 0, tokens = null, kind = 'digest', ms = 0 }) {
   if (!memoDir) return null;
   const file = path.join(memoDir, COST_FILE);
   const db = readJsonSafe(file, { version: 1, calls: [] }, 'cost');
   const at = Date.now();
   db.calls.push({ at, kind, provider: String(provider || ''), model: String(model || ''), inputChars, outputChars, ms, ...(tokens && typeof tokens === 'object' ? { tokens } : {}) });
-  // 只留最近 2000 条，避免无限长
-  if (db.calls.length > 2000) db.calls = db.calls.slice(-2000);
-  try { writeAtomic(file, JSON.stringify(db, null, 2) + '\n'); } catch {}
+  // 明细只留最近 2000 条，更早的按月汇总（总账不丢）
+  const trimmed = trimCostDb(db, 2000);
+  try { writeAtomic(file, JSON.stringify(trimmed, null, 2) + '\n'); } catch {}
   return db.calls[db.calls.length - 1];
 }
 
@@ -1146,7 +1166,17 @@ export function costSummary(memoDir, days = 7) {
     row.tokens += tk;
     rows.set(key, row);
   }
-  return { days, calls, inputChars, outputChars, tokens: totalTokens, rows: [...rows.values()].sort((a, b) => b.calls - a.calls) };
+  const months = db.months ?? {};
+  let lifetime = { calls, inputChars, outputChars, tokens: totalTokens };
+  for (const m of Object.values(months)) {
+    lifetime = {
+      calls: lifetime.calls + (m.calls || 0),
+      inputChars: lifetime.inputChars + (m.inputChars || 0),
+      outputChars: lifetime.outputChars + (m.outputChars || 0),
+      tokens: lifetime.tokens + (m.tokens || 0),
+    };
+  }
+  return { days, calls, inputChars, outputChars, tokens: totalTokens, rows: [...rows.values()].sort((a, b) => b.calls - a.calls), months, lifetime };
 }
 
 /** 追加一条结构化事件到 .memo-trace/<YYYY-MM-DD>.jsonl（默认保留 14 天）。 */

@@ -1007,6 +1007,16 @@ if (health.status === 0 && String(health.stdout).trim() === '200') {
   // D. memo_lint 能读到两份汇总
   const lint = await T.memo_lint.execute({}, exec);
   check('lint: 带 cost 与 trace', Boolean(lint.cost && lint.cost.calls === 2 && lint.trace && lint.trace.events >= 1), JSON.stringify({ cost: lint.cost?.calls, trace: lint.trace?.events }));
+  // E. 成本账裁剪：明细变少，总账不变
+  const calls = [];
+  for (let i = 0; i < 10; i += 1) {
+    calls.push({ at: Date.parse('2026-10-15T00:00:00Z') + i * 1000, provider: 'p', model: 'm', inputChars: 10, outputChars: 5, tokens: { total_tokens: 3 } });
+  }
+  const trimmed = m.trimCostDb({ version: 1, calls }, 4);
+  const monthRows = Object.values(trimmed.months ?? {});
+  const monthTotal = monthRows.reduce((n, x) => n + x.calls, 0);
+  check('成本: 裁剪后明细只剩 4 条', trimmed.calls.length === 4);
+  check('成本: 裁掉的按月汇总', monthTotal === 6 && monthRows[0].tokens === 18, JSON.stringify(trimmed.months));
   fs.rmSync(root, { recursive: true, force: true });
 }
 
