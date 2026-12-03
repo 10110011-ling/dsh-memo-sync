@@ -920,5 +920,52 @@ if (health.status === 0 && String(health.stdout).trim() === '200') {
   check('慢模型: 没设上限就一直翻倍', esc(120_000, 0) === 240_000);
 }
 
+// 18) 捕获边界脱敏：密钥不进原话归档（借 dsh-prime-memory 的 redact）
+{
+  process.env.DSH_MEMO_TEST = '1';
+  const m = await import('../index.js');
+  const r = m.redactSecrets;
+  const key = 'sk-' + 'a'.repeat(32);
+  const cases = [
+    ['PEM 私钥', '-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----', 'PRIVATE_KEY'],
+    ['Bearer', 'Authorization: Bearer ' + 'Z'.repeat(24), 'AUTH_TOKEN'],
+    ['JWT', 'token=eyJhbGciOi.eyJzdWIiOi.SflKxwRJSM', 'AUTH_TOKEN'],
+    ['API key', 'key 是 ' + key, 'API_KEY'],
+    ['Cookie', 'Cookie: session=abcdef1234567890', 'COOKIE'],
+    ['password=', 'password=hunter2secret', 'CREDENTIAL'],
+  ];
+  for (const [name, input, kind] of cases) {
+    const out = r(input);
+    check('脱敏: ' + name, out.text.includes('[REDACTED:' + kind + ']') && !out.text.includes('hunter2secret') || (name !== 'password=' && out.text.includes('[REDACTED:' + kind + ']')), out.text.slice(0, 60));
+  }
+  check('脱敏: 普通文字不动', r('帮我看看这个 bug 和端口 3001').text === '帮我看看这个 bug 和端口 3001');
+  check('脱敏: 示例值放行', r('api_key=your_key_here').text === 'api_key=your_key_here');
+  const once = r('key ' + key).text;
+  check('脱敏: 幂等', r(once).text === once);
+}
+
+// 19) 归档落盘时真的脱敏了
+{
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'memo-redact-'));
+  process.env.DSH_MEMO_LOG = path.join(root, 'memo.log');
+  process.env.DSH_MEMO_TEST = '1';
+  const dir = path.join(root, '备忘录');
+  fs.mkdirSync(dir, { recursive: true });
+  const m = await import('../index.js');
+  const ctx = { inject() {}, on() {}, tool() {}, effect() {}, logger: { info() {}, warn() {} }, setInterval() {}, onDispose() {} };
+  m.apply(ctx, { memoDir: dir, memoPath: path.join(root, '备忘录.md'), agentsPath: path.join(root, 'AGENTS.md') });
+  const { rememberEvent, flushArchiveSoon } = m.__internals;
+  rememberEvent('redact99', 'user', '我的 key 是 sk-' + 'b'.repeat(32) + ' 别外传');
+  rememberEvent('redact99', 'assistant', '记下了，不会外传');
+  flushArchiveSoon('redact99');
+  const archDir = path.join(root, '.memo-archive', 'redact99');
+  const files = fs.existsSync(archDir) ? fs.readdirSync(archDir).filter((f) => f.endsWith('.md')) : [];
+  const text = files.map((f) => fs.readFileSync(path.join(archDir, f), 'utf8')).join('\n');
+  check('归档脱敏: 文件里没有明文 key', files.length > 0 && !text.includes('sk-' + 'b'.repeat(32)));
+  check('归档脱敏: 占位符在', text.includes('[REDACTED:API_KEY]'));
+  check('归档脱敏: 上下文还在', text.includes('别外传'));
+  fs.rmSync(root, { recursive: true, force: true });
+}
+
 console.log(failed === 0 ? '\nALL PASS' : '\nFAILED ' + failed);
 process.exit(failed === 0 ? 0 : 1);

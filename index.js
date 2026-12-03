@@ -86,7 +86,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.76.33+ship';
+const BUILD = '2.76.34+ship';
 
 export const inject = ['tools'];
 
@@ -5491,10 +5491,54 @@ function stripInjectedContext(text, role) {
   return harnessish ? trimmed : original;
 }
 
+/**
+ * 捕获边界脱敏（借 dsh-prime-memory src/util/redact.ts 的做法）：
+ * 用户贴进对话的密钥不该原样进 .memo-archive——那里是逐字原话，会被召回、被备份、被人翻。
+ * 命中就换成 [REDACTED:<KIND>]，保留类别语义（关键词还能搜到「那次配了 PRIVATE_KEY」）。
+ * 纯函数、幂等、永不抛错（调用方兜底）。
+ */
+const REDACT_RULES = [
+  [/-----BEGIN ((?:(?:RSA|EC|DSA|OPENSSH|ENCRYPTED) )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----[\s\S]*?(?:-----END \1-----|$)/gi, 'PRIVATE_KEY'],
+  [/\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/g, 'AUTH_TOKEN'],
+  [/\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}/g, 'AUTH_TOKEN'],
+  [/\b(?:sk|rk|pk|ghp|gho|ghs|github_pat|glpat|xox[abps])[-_][A-Za-z0-9_-]{16,}/g, 'API_KEY'],
+  [/(?:^|[\r\n])[ \t]*[Cc]ookie[ \t]*:[ \t]*([^\r\n]{8,})/g, 'COOKIE', 1],
+  [/(?:password|passwd|pwd|client_secret|api[_-]?key|access[_-]?token|refresh[_-]?token|private[_-]?key)\s*[:=]\s*["']?([^\s"',;]{6,})/gi, 'CREDENTIAL', 1],
+];
+const SAFE_REDACT_VALUE = /^(?:\[REDACTED:[A-Z_]+\]|\$\{[^}]*\}|\{\{[^}]*\}\}|\$[A-Z_][A-Z0-9_]*|<[^>]+>|x{3,}|\*{3,}|example|sample|change-?me|your[-_].*|\*+)$/i;
+
+export function redactSecrets(input) {
+  let text = String(input ?? '');
+  const counts = {};
+  for (const [re, kind, group] of REDACT_RULES) {
+    text = text.replace(re, (m, g1) => {
+      const value = group ? String(g1 ?? '') : m;
+      if (!value || SAFE_REDACT_VALUE.test(value.trim())) return m;
+      counts[kind] = (counts[kind] ?? 0) + 1;
+      if (!group) return '[REDACTED:' + kind + ']';
+      const idx = m.indexOf(g1);
+      return m.slice(0, idx) + '[REDACTED:' + kind + ']' + m.slice(idx + String(g1).length);
+    });
+  }
+  return { text, counts, redacted: Object.keys(counts).length > 0 };
+}
 function exportArchive(sessionId, entries) {
   if (!Array.isArray(entries) || !entries.length) return null;
   // 纯注入的消息不写块：页面上不出现「（本轮没有正文…）」这种空条（v2.66.5）。
   entries = entries.filter((e) => stripInjectedContext(e?.text, e?.role));
+  // 捕获边界脱敏：原话进盘之前先把密钥换掉（失败放行原文，别因为脱敏丢了记忆）
+  let redactedKinds = {};
+  entries = entries.map((e) => {
+    try {
+      const r = redactSecrets(e.text);
+      if (r.redacted) {
+        for (const [k, v] of Object.entries(r.counts)) redactedKinds[k] = (redactedKinds[k] ?? 0) + v;
+        return { ...e, text: r.text };
+      }
+    } catch {}
+    return e;
+  });
+  if (Object.keys(redactedKinds).length) note('archive-redacted ' + Object.entries(redactedKinds).map(([k, v]) => k + '=' + v).join(' '));
   if (!entries.length) return null;
   const s8 = String(sessionId).replace(/^session-/, "").replace(/-/g, "").slice(0, 8) || "unknown";
   const dir = path.join(syncRefs.root, ARCHIVE_DIR, s8);
