@@ -24,6 +24,8 @@
 
 默认位置 `~/.dsh/memory/`，与任何人的工作区无关；想让某个工作区的 `备忘录/` 生效就配 `memoDir` / `memoPath`。
 
+要多个人格各记各的，配 `scope: workspace`：记忆跟着**会话所在工作区**走——明细在 `<工作区>/备忘录/`，目录注入写进 `<工作区>/AGENTS.md`（项目级指令链，只对该工作区的会话生效，不碰全局那份）。
+
 ## 分层
 
 | 层 | 用途 | 超期标记 |
@@ -65,7 +67,9 @@ dsh plugin --profile desktop add github:10110011-ling/dsh-memo-sync#v2.77.0
 | 键 | 默认 | 说明 |
 | --- | --- | --- |
 | `memoPath` / `memoDir` | `~/.dsh/memory/备忘录.md` 与目录 | 目录页与明细目录；`memoDir` 不填就从 `memoPath` 推 |
-| `agentsPath` | `~/.dsh/AGENTS.md` | 目录注入到哪个全局指令文件 |
+| `agentsPath` | `~/.dsh/AGENTS.md` | 目录注入到哪个全局指令文件；`scope: workspace` 时改用 `<工作区>/AGENTS.md` |
+| `scope` | `fixed` | `fixed`=整机一份（旧行为）；`workspace`=记忆跟着会话工作区走，人格与工作区一一对应就天然隔离 |
+| `memoFolder` | `备忘录` | `scope: workspace` 时，工作区内放明细的目录名 |
 | `maxBytes` | 目录注入的字节预算 | 超出时整条跳过并列出没进去的 id |
 | `autoDigest` | `false` | 自动归纳（唯一会调模型的开关） |
 | `autoDigestMode` | `archive` | `archive`=会话归档时归纳；`idle`=闲置兜底 |

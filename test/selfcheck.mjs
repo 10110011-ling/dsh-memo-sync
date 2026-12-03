@@ -1023,5 +1023,40 @@ if (health.status === 0 && String(health.stdout).trim() === '200') {
   fs.rmSync(root, { recursive: true, force: true });
 }
 
+
+// 16) scope=workspace：记忆跟着会话工作区走，注入写到该工作区的 AGENTS.md
+{
+  const { __internals, syncOnce } = await import('../index.js');
+  const { REF_SCOPE, workspaceRefs, rememberWorkspace, readWorkspaceRegistry, refsForCall } = __internals;
+  const wsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'memo-ws-'));
+  const saved = { ...REF_SCOPE };
+  try {
+    REF_SCOPE.registryPath = path.join(wsRoot, 'registry.json');
+    const refs = workspaceRefs(wsRoot);
+    check('workspace: 路径形状', refs.memoDir === path.join(wsRoot, '备忘录')
+      && refs.memoPath === path.join(wsRoot, '备忘录') + '.md'
+      && refs.agentsPath === path.join(wsRoot, 'AGENTS.md'), JSON.stringify(refs));
+
+    fs.mkdirSync(refs.memoDir, { recursive: true });
+    fs.writeFileSync(path.join(refs.memoDir, 'alice.md'), '---\nid: alice\ntitle: Alice\norder: 5\n---\n\nAlice 记得这件事。\n');
+    rememberWorkspace(wsRoot);
+    rememberWorkspace(wsRoot); // 幂等
+    const reg = readWorkspaceRegistry();
+    check('workspace: 注册表记住工作区且不重复', reg.filter((x) => x === wsRoot).length === 1, JSON.stringify(reg));
+
+    const r = syncOnce({ ...refs, maxBytes: 8192 });
+    const agents = fs.existsSync(refs.agentsPath) ? fs.readFileSync(refs.agentsPath, 'utf8') : '';
+    check('workspace: 注入写进该工作区的 AGENTS.md', r.ok && agents.includes('Alice'), String(agents).slice(0, 160));
+    check('workspace: 该工作区的 AGENTS.md 带标记块', /MEMO:BEGIN/.test(agents) && /MEMO:END/.test(agents));
+
+    REF_SCOPE.mode = 'workspace';
+    check('workspace: 没有会话上下文时回落全局', refsForCall({}) === null);
+    check('workspace: fixed 模式下不做工作区解析', (REF_SCOPE.mode = 'fixed', refsForCall({ agent: 'x' }) === null));
+  } finally {
+    Object.assign(REF_SCOPE, saved);
+    fs.rmSync(wsRoot, { recursive: true, force: true });
+  }
+}
+
 console.log(failed === 0 ? '\nALL PASS' : '\nFAILED ' + failed);
 process.exit(failed === 0 ? 0 : 1);

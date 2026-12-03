@@ -15,6 +15,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { backupSessions, DEFAULT_BACKUP_DIR } from './backup.js';
 
 const BEGIN = '<!-- MEMO:BEGIN 由 dsh-memo-sync 自动生成，勿手改 -->';
@@ -86,7 +87,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.77.0+ship';
+const BUILD = '2.78.0+ship';
 
 export const inject = ['tools'];
 
@@ -6042,7 +6043,12 @@ async function runAutoDigest(sessionId) {
 }
 
 // 供工具闭包读取当前配置（apply 时赋值）
-const syncRefs = {
+// scope='workspace' 时，工具调用会在 ALS 里放一份「按调用方工作区解析」的路径，
+// 下面的 Proxy 让 syncRefs.memoDir 这类既有写法自动读到它——不必改 116 处调用点。
+const REF_SCOPE = { mode: 'fixed', folder: '备忘录' };
+const alsRefs = new AsyncLocalStorage();
+
+const baseRefs = {
   memoPath: defaultMemoPath(),
   memoDir: defaultDirFor(defaultMemoPath()),
   agentsPath: path.join(os.homedir(), ".dsh", "AGENTS.md"),
@@ -6050,6 +6056,92 @@ const syncRefs = {
   root: os.homedir(),
   seenPath: "",
 };
+const syncRefs = new Proxy({}, {
+  get(_t, key) {
+    const scoped = alsRefs.getStore();
+    if (scoped && key in scoped) return scoped[key];
+    return baseRefs[key];
+  },
+  set(_t, key, value) { baseRefs[key] = value; return true; },
+  has(_t, key) {
+    const scoped = alsRefs.getStore();
+    return (scoped && key in scoped) || key in baseRefs;
+  },
+});
+
+/** 工作区模式的路径：<root>/备忘录 + <root>/AGENTS.md，归档与 trace 也留在 <root> 下。 */
+function workspaceRefs(root) {
+  const dir = path.join(root, REF_SCOPE.folder);
+  return { root, memoDir: dir, memoPath: dir + '.md', agentsPath: path.join(root, 'AGENTS.md') };
+}
+
+function workspaceRegistryPath() {
+  return REF_SCOPE.registryPath || path.join(os.homedir(), '.dsh', 'memo-workspaces.json');
+}
+
+function readWorkspaceRegistry() {
+  try {
+    const list = JSON.parse(fs.readFileSync(workspaceRegistryPath(), 'utf8'));
+    return Array.isArray(list) ? list.filter((x) => typeof x === 'string' && path.isAbsolute(x)) : [];
+  } catch { return []; }
+}
+
+function rememberWorkspace(root) {
+  try {
+    const list = readWorkspaceRegistry();
+    if (list.includes(root)) return;
+    list.push(root);
+    fs.mkdirSync(path.dirname(workspaceRegistryPath()), { recursive: true });
+    writeAtomic(workspaceRegistryPath(), JSON.stringify(list.slice(-50), null, 2) + '\n');
+  } catch {}
+}
+
+/** 按调用方会话的工作区解析记忆路径；拿不到就 null（回落到全局那份）。
+ * shortcut: 依赖宿主服务 ctx.sessions / ctx.workingDirectory；任何一环缺失都回落，不猜路径。 */
+const WS_LOGGED = new Set();
+let wsFallbackLogged = false;
+function refsForCall(exec) {
+  if (REF_SCOPE.mode !== 'workspace') return null;
+  let why = '';
+  try {
+    const sid = sessionIdOfExec(exec);
+    if (!sid) why = 'no-session-id';
+    else if (!currentCtx) why = 'no-ctx';
+    else {
+      const session = currentCtx.sessions?.get?.(sid);
+      if (!session) why = 'session-not-found';
+      else {
+        let root = '';
+        try {
+          const d = currentCtx.workingDirectory?.get?.(session);
+          if (typeof d === 'string' && d) root = d;
+        } catch {}
+        if (!root) root = String(session?.header?.cwd ?? session?.cwd ?? '');
+        if (root && path.isAbsolute(root)) {
+          rememberWorkspace(root);
+          if (!WS_LOGGED.has(root)) { WS_LOGGED.add(root); note('scope-workspace root=' + root); }
+          return workspaceRefs(root);
+        }
+        why = 'no-absolute-root';
+      }
+    }
+  } catch (error) { why = 'error ' + String(error?.message ?? error).slice(0, 80); }
+  if (!wsFallbackLogged) { wsFallbackLogged = true; note('scope-workspace fallback reason=' + why); }
+  return null;
+}
+
+/** 给工具套上「按调用方工作区解析」的作用域；解析不到就原样执行。 */
+function withScopedRefs(tool) {
+  const run = tool?.execute;
+  if (typeof run !== 'function') return tool;
+  return {
+    ...tool,
+    execute(args, exec) {
+      const scoped = refsForCall(exec);
+      return scoped ? alsRefs.run(scoped, () => run.call(tool, args, exec)) : run.call(tool, args, exec);
+    },
+  };
+}
 const autoCfg = { ...DEFAULT_AUTO };
 const transcript = new Map();
 let lastSessionId = null;
@@ -6148,6 +6240,12 @@ export function apply(ctx, config = {}) {
   syncRefs.memoDir = memoDir;
   syncRefs.agentsPath = agentsPath;
   syncRefs.maxBytes = maxBytes;
+  // 记忆归谁：fixed=整台机器一份（旧行为，默认）；workspace=跟着会话所在工作区走。
+  // 后者让「一个人格一个工作区」天然成立，也让注入落在该工作区的 AGENTS.md 上（项目级链）。
+  REF_SCOPE.mode = String(config?.scope ?? '').toLowerCase() === 'workspace' ? 'workspace' : 'fixed';
+  REF_SCOPE.folder = String(config?.memoFolder ?? '').trim() || '备忘录';
+  REF_SCOPE.registryPath = String(config?.workspaceRegistry ?? '').trim();
+  if (REF_SCOPE.mode === 'workspace') note('scope=workspace folder=' + REF_SCOPE.folder + ' default=' + memoDir);
   // 隐私口径：默认沿用调用方声明（arg，旧行为）；写 privacyMode: host 才按会话强制
   PRIVACY.mode = String(config?.privacyMode ?? 'arg').toLowerCase() === 'host' ? 'host' : 'arg';
   PRIVACY.defaultAudience = String(config?.defaultAudience ?? 'group').toLowerCase() === 'owner' ? 'owner' : 'group';
@@ -6466,6 +6564,22 @@ export function apply(ctx, config = {}) {
 
   const run = (why) => {
     try {
+      if (REF_SCOPE.mode === 'workspace') {
+        // 工作区模式：只同步「各自有 备忘录/ 或 备忘录.md」的工作区，不碰全局 AGENTS.md
+        const roots = readWorkspaceRegistry();
+        for (const root of roots) {
+          try {
+            const refs = workspaceRefs(root);
+            if (!fs.existsSync(refs.memoDir) && !fs.existsSync(refs.memoPath)) continue;
+            const r = syncOnce({ ...refs, maxBytes });
+            if (r.ok && r.changed) console.log(`[memo-sync] ${why}：${root} 已同步（${r.agentsBytes} 字节，${r.entries} 条）`);
+            else if (!r.ok) console.log(`[memo-sync] ${why}：${root} ${r.reason}`);
+          } catch (error) {
+            console.log(`[memo-sync] ${why}：${root} 同步异常 ${error?.message ?? error}`);
+          }
+        }
+        return;
+      }
       const r = syncOnce({ memoPath, memoDir, agentsPath, maxBytes });
       if (r.ok && r.changed) console.log(`[memo-sync] ${why}：已同步（${r.agentsBytes} 字节，${r.entries} 条，${r.mode}）`);
       else if (!r.ok) console.log(`[memo-sync] ${why}：${r.reason}`);
@@ -6505,7 +6619,7 @@ export function apply(ctx, config = {}) {
   ctx.inject(["tools"], (sctx) => {
     // 统一过一遍输出守卫：schema 里没声明的字段会被丢掉并记日志，而不是让宿主判 invalid output
     for (const tool of MEMO_TOOLS) {
-      sctx.tools.register(guardToolOutput(tool));
+      sctx.tools.register(guardToolOutput(withScopedRefs(tool)));
     }
   });
 }
@@ -6724,6 +6838,6 @@ export const MEMO_TOOLS = [MEMO_APPEND, MEMO_EDIT, MEMO_SUPERSEDE, MEMO_READ, ME
  * 外部 import 它拿到的是 null——不是"用之前先看警告"，是根本用不了；签名随实现改，不算 API。
  * @internal
  */
-export const __internals = process.env.DSH_MEMO_TEST === '1' ? { appendDigest, flushArchiveSoon, rememberEvent } : null;
+export const __internals = process.env.DSH_MEMO_TEST === '1' ? { appendDigest, flushArchiveSoon, rememberEvent, REF_SCOPE, workspaceRefs, rememberWorkspace, readWorkspaceRegistry, refsForCall } : null;
 
 export default apply;
