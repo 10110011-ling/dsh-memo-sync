@@ -86,7 +86,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.76.34+ship';
+const BUILD = '2.76.35+ship';
 
 export const inject = ['tools'];
 
@@ -1069,6 +1069,130 @@ function syncOnceBody(options = {}) {
 }
 
 /** 往某条明细追加一条带时间戳的要点；条目不存在则新建。 */
+// ---------------------------------------------------------------- 借用 dsh-prime-memory 的三点（2.76.35）
+/** 归一化：小写、去空白与标点符号（中英文标点都算），只留可比较的字符。 */
+export function normalizeForCompare(input) {
+  return String(input ?? '').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+}
+
+/** 字符 bigram 集合；中文没有空格，二元组比单词切分稳。 */
+function bigramSet(s) {
+  const out = new Set();
+  for (let i = 0; i + 2 <= s.length; i += 1) out.add(s.slice(i, i + 2));
+  return out;
+}
+
+/** Jaccard 相似度（0~1）：1 = 完全一样（归一化后）。 */
+export function similarity(a, b) {
+  const x = normalizeForCompare(a);
+  const y = normalizeForCompare(b);
+  if (!x || !y) return 0;
+  if (x === y) return 1;
+  const A = bigramSet(x);
+  const B = bigramSet(y);
+  if (!A.size || !B.size) return 0;
+  let inter = 0;
+  for (const g of A) if (B.has(g)) inter += 1;
+  return inter / (A.size + B.size - inter);
+}
+
+/** 在已有条目里找「同一句话换了种说法」：相似度达到阈值就当重复，返回命中的那句。 */
+export function findNearDuplicate(candidates, text, threshold = 0.82) {
+  for (const c of candidates) {
+    if (similarity(c, text) >= threshold) return c;
+  }
+  return '';
+}
+
+// ---------------------------------------------------------------- 成本台账 + 结构化 trace
+const COST_FILE = '_cost.json';
+const TRACE_DIR = '.memo-trace';
+const TRACE_RETENTION_DAYS = 14;
+
+/** 记一次模型调用的成本：provider/model/输入输出字符 + 供应商报的 token（有就记）。 */
+export function recordCost({ memoDir, provider, model, inputChars = 0, outputChars = 0, tokens = null, kind = 'digest', ms = 0 }) {
+  if (!memoDir) return null;
+  const file = path.join(memoDir, COST_FILE);
+  const db = readJsonSafe(file, { version: 1, calls: [] }, 'cost');
+  const at = Date.now();
+  db.calls.push({ at, kind, provider: String(provider || ''), model: String(model || ''), inputChars, outputChars, ms, ...(tokens && typeof tokens === 'object' ? { tokens } : {}) });
+  // 只留最近 2000 条，避免无限长
+  if (db.calls.length > 2000) db.calls = db.calls.slice(-2000);
+  try { writeAtomic(file, JSON.stringify(db, null, 2) + '\n'); } catch {}
+  return db.calls[db.calls.length - 1];
+}
+
+/** 成本汇总（默认最近 7 天），按 provider/model 聚合。 */
+export function costSummary(memoDir, days = 7) {
+  const db = readJsonSafe(path.join(memoDir, COST_FILE), { version: 1, calls: [] }, 'cost');
+  const since = Date.now() - days * 86400000;
+  const rows = new Map();
+  let calls = 0;
+  let inputChars = 0;
+  let outputChars = 0;
+  let totalTokens = 0;
+  for (const c of db.calls ?? []) {
+    if (!(c.at >= since)) continue;
+    calls += 1;
+    inputChars += c.inputChars || 0;
+    outputChars += c.outputChars || 0;
+    const tk = c.tokens && Number.isFinite(c.tokens.total_tokens) ? c.tokens.total_tokens : 0;
+    totalTokens += tk;
+    const key = (c.provider || '?') + '/' + (c.model || '?');
+    const row = rows.get(key) ?? { key, calls: 0, inputChars: 0, outputChars: 0, tokens: 0 };
+    row.calls += 1;
+    row.inputChars += c.inputChars || 0;
+    row.outputChars += c.outputChars || 0;
+    row.tokens += tk;
+    rows.set(key, row);
+  }
+  return { days, calls, inputChars, outputChars, tokens: totalTokens, rows: [...rows.values()].sort((a, b) => b.calls - a.calls) };
+}
+
+/** 追加一条结构化事件到 .memo-trace/<YYYY-MM-DD>.jsonl（默认保留 14 天）。 */
+export function traceEvent(root, event) {
+  if (!root) return false;
+  try {
+    const dir = path.join(root, TRACE_DIR);
+    fs.mkdirSync(dir, { recursive: true });
+    const day = new Date().toISOString().slice(0, 10);
+    fs.appendFileSync(path.join(dir, day + '.jsonl'), JSON.stringify({ at: new Date().toISOString(), ...event }) + '\n');
+    // 顺手清过期天（一天一个文件，数量很小）
+    const cutoff = Date.now() - TRACE_RETENTION_DAYS * 86400000;
+    for (const f of fs.readdirSync(dir)) {
+      const m = /^(\d{4}-\d{2}-\d{2})\.jsonl$/.exec(f);
+      if (!m) continue;
+      if (Date.parse(m[1] + 'T00:00:00Z') < cutoff) { try { fs.unlinkSync(path.join(dir, f)); } catch {} }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** trace 汇总：最近 N 天按类型计数。 */
+export function traceSummary(root, days = 1) {
+  const out = { days, files: 0, events: 0, byType: {} };
+  try {
+    const dir = path.join(root, TRACE_DIR);
+    const cutoff = Date.now() - days * 86400000;
+    for (const f of fs.readdirSync(dir)) {
+      const m = /^(\d{4}-\d{2}-\d{2})\.jsonl$/.exec(f);
+      if (!m) continue;
+      if (Date.parse(m[1] + 'T00:00:00Z') < cutoff) continue;
+      out.files += 1;
+      for (const line of fs.readFileSync(path.join(dir, f), 'utf8').split('\n')) {
+        if (!line.trim()) continue;
+        try {
+          const e = JSON.parse(line);
+          out.events += 1;
+          out.byType[e.type] = (out.byType[e.type] ?? 0) + 1;
+        } catch {}
+      }
+    }
+  } catch {}
+  return out;
+}
 export function appendMemo(options = {}) {
   const memoPath = options.memoPath || defaultMemoPath();
   const memoDir = options.memoDir || defaultDirFor(memoPath);
@@ -1125,14 +1249,19 @@ export function appendMemo(options = {}) {
     const raw = readIfExists(entry.file) ?? '';
     const flat = text.replace(/\s*\n\s*/g, ' ');
     // 去重比较带上 ★，同文不同重要度算两条（补标重要不会被当成重复跳过）
-    const tail = raw
+    const allBullets = raw
       .split(/\r?\n/)
       .map((line) => {
         const m = /^-\s*(★\s*)?\d{4}-\d{2}-\d{2} \d{2}:\d{2}\s+(.*)$/.exec(line.trim());
         return m ? `${m[1] ? '★ ' : ''}${m[2]}` : '';
       })
-      .filter(Boolean)
-      .slice(-4);
+      .filter(Boolean);
+    // 归一化后比对整条条目（不只最后 4 条）：换个说法写同一件事也算重复
+    const nearDup = findNearDuplicate(allBullets, `${mark}${flat}`);
+    if (nearDup) {
+      return { ok: true, memoPath, memoDir, mode: 'index', id: entry.id, title: entry.title, file: entry.file, created: false, skipped: true, important, appended: bullet, duplicateOf: nearDup, reason: 'near-duplicate' };
+    }
+    const tail = allBullets.slice(-4);
     if (tail.includes(`${mark}${flat}`)) {
       return { ok: true, memoPath, memoDir, mode: 'index', id: entry.id, title: entry.title, file: entry.file, created: false, skipped: true, important, appended: bullet, audience: entry.audienceTag || 'shared' };
     }
@@ -1672,6 +1801,8 @@ const MEMO_APPEND = {
         id: { type: 'string' },
         title: { type: 'string' },
         audience: { type: 'string' },
+        reason: { type: 'string' },
+        duplicateOf: { type: 'string' },
         created: { type: 'boolean' },
         skipped: { type: 'boolean' },
         importance: { type: 'string' },
@@ -1716,6 +1847,8 @@ const MEMO_APPEND = {
       created: Boolean(written.created),
       skipped: Boolean(written.skipped),
       audience: String(written.audience ?? ''),
+      ...(written.reason ? { reason: String(written.reason) } : {}),
+      ...(written.duplicateOf ? { duplicateOf: String(written.duplicateOf) } : {}),
       importance: written.important ? 'high' : 'normal',
       appended: String(written.appended ?? ''),
       memoPath: String(written.memoPath ?? ''),
@@ -3727,6 +3860,7 @@ const MEMO_RECALL = {
       group: String(args?.group ?? ''),
       speaker,
     });
+    try { traceEvent(syncRefs.root, { type: 'recall', cueChars: cue.length, hits: (r.entries ?? []).length, archiveHits: (r.archive ?? []).length, audience }); } catch {}
     return {
       ok: true,
       cue,
@@ -3817,6 +3951,8 @@ const MEMO_LINT = {
         checked: { type: 'number' },
         missingCount: { type: 'number' },
         conflictCount: { type: 'number' },
+        cost: { type: 'object' },
+        trace: { type: 'object' },
         conflicts: {
           type: 'array',
           items: {
@@ -3862,7 +3998,19 @@ const MEMO_LINT = {
   async execute() {
     const r = lintMemo(syncRefs.memoDir);
     const conflicts = conflictScan(syncRefs.memoDir);
-    return { ok: true, scanned: r.scanned, checked: r.checked, missingCount: r.missingCount, missing: r.missing.slice(0, 100), conflictCount: conflicts.length, conflicts: conflicts.slice(0, 50) };
+    const cost = costSummary(syncRefs.memoDir, 7);
+    const trace = traceSummary(syncRefs.root, 1);
+    return {
+      ok: true,
+      scanned: r.scanned,
+      checked: r.checked,
+      missingCount: r.missingCount,
+      missing: r.missing.slice(0, 100),
+      conflictCount: conflicts.length,
+      conflicts: conflicts.slice(0, 50),
+      cost: { days: cost.days, calls: cost.calls, inputChars: cost.inputChars, outputChars: cost.outputChars, tokens: cost.tokens, rows: cost.rows },
+      trace: { days: trace.days, files: trace.files, events: trace.events, byType: trace.byType },
+    };
   },
 };
 
@@ -4526,6 +4674,7 @@ export async function drainStream(llm, args, timeoutMs = 0) {
     : { next: async () => ({ done: true, value: undefined }), return: async () => ({ done: true, value: undefined }) };
   let out = "";
   let finishKind = "";
+  let usage = null;
   let timer = null;
   const timeout = timeoutMs > 0
     ? new Promise((_, reject) => {
@@ -4544,6 +4693,7 @@ export async function drainStream(llm, args, timeoutMs = 0) {
       const chunk = step.value;
       if (!chunk) continue;
       if (chunk.type === "text-delta" && chunk.text) out += chunk.text;
+      if (chunk.usage && typeof chunk.usage === "object") usage = chunk.usage;
       if (chunk.type === "finish") {
         finishKind = String(chunk.reason?.kind || finishKind || "");
         if (chunk.reason?.kind === "error") {
@@ -4554,7 +4704,7 @@ export async function drainStream(llm, args, timeoutMs = 0) {
   } finally {
     if (timer) clearTimeout(timer);
   }
-  return { out, finishKind };
+  return { out, finishKind, usage };
 }
 
 async function summarize(ctx, text, opts = {}) {
@@ -4612,6 +4762,8 @@ async function summarize(ctx, text, opts = {}) {
   // maxTokens 只是上限、不按上限计费，所以给宽一点几乎不花钱。
   const maxTokens = Number.isFinite(opts?.maxTokens) ? Math.max(256, opts.maxTokens) : 4000;
   const attempts = Number.isFinite(opts?.attempts) ? Math.max(1, opts.attempts) : 3;
+  const callStartedAt = Date.now();
+  const inputChars = String(text ?? '').length;
   const system = String(opts?.system || DIGEST_SYSTEM);
 
   // 预算重试与格式重试分开计数：思考型模型会把 maxTokens 全花在 reasoning 上，
@@ -4694,6 +4846,11 @@ async function summarize(ctx, text, opts = {}) {
         summary += `\n\n_（输出达到 ${budgetTokens} token 上限而被截断，本条不完整；完整过程见会话日志）_`;
       }
       note(`digest-finish kind=${finishKind} chars=${summary.length} maxTokens=${budgetTokens} round=${round}`);
+      // 成本台账 + 结构化 trace（借 dsh-prime-memory：按 provider/model 记账）
+      try {
+        recordCost({ memoDir: syncRefs.memoDir, provider, model, inputChars, outputChars: summary.length, tokens: drained.usage, ms: Date.now() - callStartedAt });
+        traceEvent(syncRefs.root, { type: 'digest', provider, model, inputChars, outputChars: summary.length, ms: Date.now() - callStartedAt, ok: true });
+      } catch {}
       return summary;
     }
     note(`digest-invalid kind=${finishKind} chars=${summary.length} round=${round} budget=${budgetTokens}`);
@@ -5539,6 +5696,7 @@ function exportArchive(sessionId, entries) {
     return e;
   });
   if (Object.keys(redactedKinds).length) note('archive-redacted ' + Object.entries(redactedKinds).map(([k, v]) => k + '=' + v).join(' '));
+  try { traceEvent(syncRefs.root, { type: 'archive', session: s8, messages: entries.length, redacted: Object.keys(redactedKinds).length > 0 }); } catch {}
   if (!entries.length) return null;
   const s8 = String(sessionId).replace(/^session-/, "").replace(/-/g, "").slice(0, 8) || "unknown";
   const dir = path.join(syncRefs.root, ARCHIVE_DIR, s8);

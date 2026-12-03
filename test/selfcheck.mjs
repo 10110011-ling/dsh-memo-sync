@@ -967,5 +967,44 @@ if (health.status === 0 && String(health.stdout).trim() === '200') {
   fs.rmSync(root, { recursive: true, force: true });
 }
 
+// 20) 归一化去重 / 成本台账 / 结构化 trace（借 dsh-prime-memory 的三点）
+{
+  process.env.DSH_MEMO_TEST = '1';
+  const m = await import('../index.js');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'memo-borrow-'));
+  const dir = path.join(root, '备忘录');
+  fs.mkdirSync(dir, { recursive: true });
+  process.env.DSH_MEMO_LOG = path.join(root, 'memo.log');
+  const ctx = { inject() {}, on() {}, tool() {}, effect() {}, logger: { info() {}, warn() {} }, setInterval() {}, onDispose() {} };
+  m.apply(ctx, { memoDir: dir, memoPath: path.join(root, '备忘录.md'), agentsPath: path.join(root, 'AGENTS.md') });
+  const T = Object.fromEntries(m.MEMO_TOOLS.map((t) => [t.name, t]));
+  const exec = { sessionId: 'borrow01' };
+  // A. 归一化去重：同义换标点算重复
+  await T.memo_append.execute({ text: '开机要等三十秒才起来', topic: '启动慢' }, exec);
+  const dup = await T.memo_append.execute({ text: '开机要等 三十秒 才起来。', topic: '启动慢' }, exec);
+  check('去重: 同义换标点被拦', dup.skipped === true && dup.reason === 'near-duplicate', JSON.stringify(dup).slice(0, 120));
+  const other = await T.memo_append.execute({ text: '显卡驱动是 566 版本', topic: '启动慢' }, exec);
+  check('去重: 不同内容照常追加', other.skipped === false || other.skipped === undefined);
+  // B. 成本台账
+  m.recordCost({ memoDir: dir, provider: 'ollama', model: 'qwen2.5:7b-instruct', inputChars: 1000, outputChars: 200, tokens: { prompt_tokens: 400, completion_tokens: 50, total_tokens: 450 }, ms: 1200 });
+  m.recordCost({ memoDir: dir, provider: 'ollama', model: 'qwen2.5:7b-instruct', inputChars: 500, outputChars: 100, tokens: { total_tokens: 250 }, ms: 800 });
+  const cost = m.costSummary(dir, 7);
+  check('成本: 调用次数与 token 汇总', cost.calls === 2 && cost.tokens === 700, JSON.stringify(cost).slice(0, 120));
+  check('成本: 按 provider/model 聚合', cost.rows.length === 1 && cost.rows[0].key === 'ollama/qwen2.5:7b-instruct');
+  // C. trace 事件 + 过期清理
+  m.traceEvent(root, { type: 'recall', hits: 2 });
+  m.traceEvent(root, { type: 'digest', ok: true });
+  const tr = m.traceSummary(root, 1);
+  check('trace: 按类型计数', tr.events === 2 && tr.byType.recall === 1 && tr.byType.digest === 1, JSON.stringify(tr));
+  const oldDay = new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
+  fs.writeFileSync(path.join(root, '.memo-trace', oldDay + '.jsonl'), '{"type":"old"}\n');
+  m.traceEvent(root, { type: 'recall' });
+  check('trace: 过期天被清掉', !fs.existsSync(path.join(root, '.memo-trace', oldDay + '.jsonl')));
+  // D. memo_lint 能读到两份汇总
+  const lint = await T.memo_lint.execute({}, exec);
+  check('lint: 带 cost 与 trace', lint.cost && lint.cost.calls === 2 && lint.trace && lint.trace.events >= 3, JSON.stringify({ cost: lint.cost?.calls, trace: lint.trace?.events }));
+  fs.rmSync(root, { recursive: true, force: true });
+}
+
 console.log(failed === 0 ? '\nALL PASS' : '\nFAILED ' + failed);
 process.exit(failed === 0 ? 0 : 1);
