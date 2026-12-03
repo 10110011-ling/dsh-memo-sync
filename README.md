@@ -284,7 +284,8 @@ AGENTS.md 每个会话都注入，写坏了代价最高，所以同步不再「�
 | `localProbeMode` | `ollama` | 探活协议：`ollama`（`/api/tags`）或 `openai`（`/v1/models`，非 ollama 本地服务用） |
 | `localProbeUrl` | `http://127.0.0.1:11434` | 本地模型探活地址；`openai` 模式填服务根地址（不带 `/v1`） |
 | `localProvider` / `localModel` | 空 | 本地模型；默认沿用 `digestProvider` / `digestModel` |
-| `digestTimeoutMs` | `120000` | 单次模型调用的看门狗；超时按失败处理（v2.76.1） |
+| `digestTimeoutMs` | `120000` | 单次模型调用的看门狗；**代码里有 5 秒下限**（填 800 会被抬到 5000），超时见下一条 |
+| `digestTimeoutMaxMs` | `600000` | 本地模型超时后「先加时再判死」的上限：120s → 240s → 480s → 600s，到顶才冷却/降级（v2.76.32） |
 | `logMaxBytes` | `2000000` | 运行日志超过上限就轮转到 `memo-sync.log.1`（只留一代，v2.76.3） |
 | `digestCooldownMs` | `300000` | 本地卡死后暂停本地路由的时长（5 分钟） |
 | `privacyMode` | `arg` | `host` 才按会话强制私密（接多人场景前必看） |
@@ -429,7 +430,8 @@ localModel: qwen2.5:7b-instruct  # 默认沿用 digestModel
 
 ### 卡死与备份顺序（v2.76.1）
 
-- **看门狗**：每次模型调用最多 `digestTimeoutMs`（默认 120s）。超时先 `AbortController.abort()`（DSH 的 pi-ai provider 认 `options.signal`，会真的断开 HTTP → ollama 停止生成），再 `iterator.return()` 兜底，最后按失败处理：owner 内容切在线、group 内容记失败并退避重试。
+- **看门狗**：每次模型调用最多 `digestTimeoutMs`（默认 120s，**下限 5 秒**）。超时先 `AbortController.abort()`（DSH 的 pi-ai provider 认 `options.signal`，会真的断开 HTTP → ollama 停止生成），再 `iterator.return()` 兜底。
+- **慢模型先加时再判死（v2.76.32）**：本地路由超时不会立刻冷却，而是把超时翻倍重试（120→240→480→600s，上限 `digestTimeoutMaxMs`），到顶才按失败处理（owner 切在线、group 记失败并退避）。日志里看 `digest-timeout-escalate to=…`；加时状态跨重试轮保留，否则每轮重置回 120s 永远等不到。实测：6 秒才出首 token 的模型，5s 超时 → 自动升到 10s → 成功、不冷却。
 - **熔断**：本地卡死/报错后，本地路由冷却 `digestCooldownMs`（默认 5 分钟）——冷却期内 `auto` 直接把本地当不可用（owner 走在线、group 跳过），免得下一个块又撞进去。
 - **备份不受卡死影响**：每一轮归档先把**所有**待摘要会话的原话导出（`.memo-archive/`，幂等），再逐个调模型。所以模型卡死时，丢的只是「纪要」这一层，原话和冷备份（`~/.dsh/memo-backups`，独立定时器）都照常落盘。
 
