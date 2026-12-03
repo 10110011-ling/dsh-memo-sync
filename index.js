@@ -86,7 +86,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.76.35+ship';
+const BUILD = '2.76.36+ship';
 
 export const inject = ['tools'];
 
@@ -1097,7 +1097,7 @@ export function similarity(a, b) {
 }
 
 /** 在已有条目里找「同一句话换了种说法」：相似度达到阈值就当重复，返回命中的那句。 */
-export function findNearDuplicate(candidates, text, threshold = 0.82) {
+export function findNearDuplicate(candidates, text, threshold = 0.75) {
   for (const c of candidates) {
     if (similarity(c, text) >= threshold) return c;
   }
@@ -1232,6 +1232,7 @@ export function appendMemo(options = {}) {
   let entry = resolveEntry(entries, rawTopic);
   const bullet = `- ${mark}${stamp()} ${text.replace(/\s*\n\s*/g, ' ')}`;
   let created = false;
+  let similarTo = '';
 
   if (!entry) {
     // 「认识/<主题>」写进 认识/ 子目录，自动归入 insight 层（对人对事的理解，正文不进目录）
@@ -1256,10 +1257,20 @@ export function appendMemo(options = {}) {
         return m ? `${m[1] ? '★ ' : ''}${m[2]}` : '';
       })
       .filter(Boolean);
-    // 归一化后比对整条条目（不只最后 4 条）：换个说法写同一件事也算重复
+    // 归一化后比对整条条目（不只最后 4 条）。两级：
+    //   完全相同（只有空白/标点差别）→ 静默跳过，零信息损失；
+    //   只是相似（≥0.82 但不等）→ 照常写入 + 带 similarTo 提醒，宁可重复也不丢。
+    const newNorm = normalizeForCompare(`${mark}${flat}`);
+    const same = allBullets.find((b) => normalizeForCompare(b) === newNorm);
+    if (same) {
+      try { traceEvent(syncRefs.root, { type: 'append-skip', id: entry.id, chars: flat.length }); } catch {}
+      return { ok: true, memoPath, memoDir, mode: 'index', id: entry.id, title: entry.title, file: entry.file, created: false, skipped: true, important, appended: bullet, duplicateOf: same, reason: 'duplicate' };
+    }
     const nearDup = findNearDuplicate(allBullets, `${mark}${flat}`);
     if (nearDup) {
-      return { ok: true, memoPath, memoDir, mode: 'index', id: entry.id, title: entry.title, file: entry.file, created: false, skipped: true, important, appended: bullet, duplicateOf: nearDup, reason: 'near-duplicate' };
+      try { traceEvent(syncRefs.root, { type: 'append-similar', id: entry.id, chars: flat.length }); } catch {}
+      // 只是相似：照常写入，把「和哪句很像」带回去让人判断
+      similarTo = nearDup;
     }
     const tail = allBullets.slice(-4);
     if (tail.includes(`${mark}${flat}`)) {
@@ -1268,7 +1279,7 @@ export function appendMemo(options = {}) {
     writeAtomic(entry.file, raw.replace(/\s*$/, '') + `\n\n${bullet}\n`);
   }
 
-  return { ok: true, memoPath, memoDir, mode: 'index', id: entry.id, title: entry.title, file: entry.file, created, skipped: false, important, appended: bullet, audience: created ? audienceTag : entry.audienceTag || 'shared' };
+  return { ok: true, memoPath, memoDir, mode: 'index', id: entry.id, title: entry.title, file: entry.file, created, skipped: false, important, appended: bullet, audience: created ? audienceTag : entry.audienceTag || 'shared', ...(similarTo ? { similarTo } : {}) };
 }
 
 // ---------------------------------------------------------------- 手记（v2.67）
@@ -1803,6 +1814,7 @@ const MEMO_APPEND = {
         audience: { type: 'string' },
         reason: { type: 'string' },
         duplicateOf: { type: 'string' },
+        similarTo: { type: 'string' },
         created: { type: 'boolean' },
         skipped: { type: 'boolean' },
         importance: { type: 'string' },
@@ -1849,6 +1861,7 @@ const MEMO_APPEND = {
       audience: String(written.audience ?? ''),
       ...(written.reason ? { reason: String(written.reason) } : {}),
       ...(written.duplicateOf ? { duplicateOf: String(written.duplicateOf) } : {}),
+      ...(written.similarTo ? { similarTo: String(written.similarTo) } : {}),
       importance: written.important ? 'high' : 'normal',
       appended: String(written.appended ?? ''),
       memoPath: String(written.memoPath ?? ''),
