@@ -46,7 +46,7 @@ dsh plugin --profile desktop add dsh-memo-sync
 也可以用 git 源（按 tag 锁版本）：
 
 ```sh
-dsh plugin --profile desktop add github:10110011-ling/dsh-memo-sync#v2.8.0
+dsh plugin --profile desktop add github:10110011-ling/dsh-memo-sync#v2.8.1
 ```
 
 ## 配置
