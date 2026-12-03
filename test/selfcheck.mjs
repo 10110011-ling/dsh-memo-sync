@@ -909,5 +909,16 @@ if (health.status === 0 && String(health.stdout).trim() === '200') {
   fs.rmSync(root, { recursive: true, force: true });
 }
 
+// 17) 慢本地模型：超时先加倍重试，别把「慢」当「坏」
+{
+  process.env.DSH_MEMO_TEST = '1';
+  const m = await import('../index.js');
+  const esc = m.escalateTimeout;
+  check('慢模型: 120s → 240s', esc(120_000, 600_000) === 240_000);
+  check('慢模型: 480s → 600s（封顶）', esc(480_000, 600_000) === 600_000);
+  check('慢模型: 到顶后返回 0（该判死了）', esc(600_000, 600_000) === 0);
+  check('慢模型: 没设上限就一直翻倍', esc(120_000, 0) === 240_000);
+}
+
 console.log(failed === 0 ? '\nALL PASS' : '\nFAILED ' + failed);
 process.exit(failed === 0 ? 0 : 1);

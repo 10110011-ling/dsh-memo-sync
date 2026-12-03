@@ -86,7 +86,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.76.31+ship';
+const BUILD = '2.76.32+ship';
 
 export const inject = ['tools'];
 
@@ -4432,11 +4432,24 @@ export function resolveDigestModel(digestCfg, sel, opts) {
  *   localProvider / localModel  本地模型；默认沿用 digestProvider / digestModel
  * shortcut: 只用 /api/tags 探活（1.5s），不跑真实生成；切 modelRoute 要重启 DSH（注册时读一次）。
  */
-const ROUTE = { mode: '', probeMode: 'ollama', probeUrl: 'http://127.0.0.1:11434', localProvider: '', localModel: '', timeoutMs: 120_000, cooldownMs: 300_000 };
+const ROUTE = { mode: '', probeMode: 'ollama', probeUrl: 'http://127.0.0.1:11434', localProvider: '', localModel: '', timeoutMs: 120_000, timeoutMaxMs: 600_000, cooldownMs: 300_000 };
 const PROBE = { key: '', url: '', mode: '', at: 0, ok: false, models: [] };
 /** 本地模型卡死后的冷却：冷却期内 local 一律视为不可用（auto 下 owner 走在线、group 跳过）。 */
 const COOL = { until: 0, reason: '' };
 function localCooling(now = Date.now()) { return now < COOL.until; }
+
+/**
+ * 本地模型慢 ≠ 坏了：超时先加倍再看一次，而不是立刻判死。
+ * 返回下一次的超时（毫秒）；已经到顶就返回 0（调用方这时才冷却/降级）。
+ */
+export function escalateTimeout(current, max) {
+  const cur = Number(current) > 0 ? Number(current) : 0;
+  const cap = Number(max) > 0 ? Number(max) : 0;
+  if (!cur) return 0;
+  const next = cur * 2;
+  if (cap && next > cap) return cur < cap ? cap : 0;
+  return next;
+}
 function coolLocal(ms, reason) {
   COOL.until = Date.now() + ms;
   COOL.reason = reason;
@@ -4608,6 +4621,8 @@ async function summarize(ctx, text, opts = {}) {
   let budgetRetries = 0;
   let truncRetries = 0;
   let formatFails = 0;
+  // 超时状态要跨轮保留：否则每轮重置成基础超时，慢模型永远等不到加时
+  let callTimeout = ROUTE.timeoutMs;
   for (let round = 1; round <= 8; round += 1) {
     // 格式失败后才附纠偏提示：上一轮多半是被记录里的标记带跑了（续写 / 输出工具调用）。
     const input =
@@ -4625,9 +4640,19 @@ async function summarize(ctx, text, opts = {}) {
     };
     let drained;
     try {
-      drained = await drainStream(llm, args, ROUTE.timeoutMs);
+      drained = await drainStream(llm, args, callTimeout);
       if (routeMode === 'local') COOL.until = 0;
     } catch (error) {
+      const isTimeout = /^model-timeout/.test(String(error?.message ?? error));
+      // 慢本地模型：先把超时翻倍再试一次，别把「慢」当成「坏」直接判死
+      if (isTimeout && routeMode === 'local' && callTimeout > 0) {
+        const next = escalateTimeout(callTimeout, ROUTE.timeoutMaxMs);
+        if (next && next > callTimeout) {
+          callTimeout = next;
+          note(`digest-timeout-escalate to=${callTimeout}ms model=${model} round=${round}`);
+          continue;
+        }
+      }
       // 本地模型中途出错 → owner 内容允许降级在线一次；group 内容不降级（硬规则）。
       const audience = String(opts?.audience || 'owner').toLowerCase() === 'group' ? 'group' : 'owner';
       if (routeMode === 'local') coolLocal(ROUTE.cooldownMs, /^model-timeout/.test(String(error?.message ?? error)) ? 'timeout' : 'error');
@@ -4635,7 +4660,8 @@ async function summarize(ctx, text, opts = {}) {
       if (!canFallback) throw error;
       note(`route-fallback from=local reason=${String(error?.message ?? error).slice(0, 80)}`);
       provider = String(sel.provider); model = String(sel.model); routeMode = 'cloud';
-      drained = await drainStream(llm, { ...args, provider, model }, ROUTE.timeoutMs);
+      callTimeout = ROUTE.timeoutMs;
+      drained = await drainStream(llm, { ...args, provider, model }, callTimeout);
     }
     const out = drained.out;
     const finishKind = drained.finishKind;
@@ -5903,6 +5929,10 @@ export function apply(ctx, config = {}) {
   ROUTE.localModel = String(config?.localModel ?? '').trim() || syncRefs.digestModel;
   if (Number.isFinite(config?.logMaxBytes)) LOG_LIMIT.maxBytes = Math.max(100_000, config.logMaxBytes);
   ROUTE.timeoutMs = Number.isFinite(config?.digestTimeoutMs) ? Math.max(5_000, config.digestTimeoutMs) : 120_000;
+  // 慢本地模型的第二次机会：超时上限（默认 10 分钟），到了才判死/降级
+  ROUTE.timeoutMaxMs = Number.isFinite(config?.digestTimeoutMaxMs)
+    ? Math.max(ROUTE.timeoutMs, config.digestTimeoutMaxMs)
+    : Math.max(ROUTE.timeoutMs, 600_000);
   ROUTE.cooldownMs = Number.isFinite(config?.digestCooldownMs) ? Math.max(10_000, config.digestCooldownMs) : 300_000;
   if (ROUTE.mode) note(`model-route mode=${ROUTE.mode} probe=${ROUTE.probeUrl} local=${ROUTE.localProvider}/${ROUTE.localModel || '（未配置）'}`);
   if (syncRefs.digestProvider && syncRefs.digestModel) {
