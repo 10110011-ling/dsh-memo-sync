@@ -86,7 +86,7 @@ function layerOf(raw) {
   return LAYERS[k] ? k : '';
 }
 /** 构建标记：用来确认运行中的插件是不是当前这份代码。 */
-const BUILD = '2.8.0+ship';
+const BUILD = '2.8.1+ship';
 
 export const inject = ['tools'];
 
@@ -1309,6 +1309,7 @@ export function appendMemo(options = {}) {
     writeAtomic(entry.file, raw.replace(/\s*$/, '') + `\n\n${bullet}\n`);
   }
 
+  try { traceEvent(syncRefs.root, { type: 'append', id: entry.id, created, chars: text.length }); } catch {}
   return { ok: true, memoPath, memoDir, mode: 'index', id: entry.id, title: entry.title, file: entry.file, created, skipped: false, important, appended: bullet, audience: created ? audienceTag : entry.audienceTag || 'shared', ...(similarTo ? { similarTo } : {}) };
 }
 
@@ -5739,9 +5740,10 @@ function exportArchive(sessionId, entries) {
     return e;
   });
   if (Object.keys(redactedKinds).length) note('archive-redacted ' + Object.entries(redactedKinds).map(([k, v]) => k + '=' + v).join(' '));
-  try { traceEvent(syncRefs.root, { type: 'archive', session: s8, messages: entries.length, redacted: Object.keys(redactedKinds).length > 0 }); } catch {}
   if (!entries.length) return null;
   const s8 = String(sessionId).replace(/^session-/, "").replace(/-/g, "").slice(0, 8) || "unknown";
+  // 注意：s8 必须在它声明之后用（之前放在声明前，TDZ 报错被 catch 吞掉，archive 事件从来没写出来过）
+  try { traceEvent(syncRefs.root, { type: 'archive', session: s8, messages: entries.length, redacted: Object.keys(redactedKinds).length > 0 }); } catch {}
   const dir = path.join(syncRefs.root, ARCHIVE_DIR, s8);
   fs.mkdirSync(dir, { recursive: true });
   const packs = [];

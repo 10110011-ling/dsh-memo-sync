@@ -906,6 +906,9 @@ if (health.status === 0 && String(health.stdout).trim() === '200') {
   const text = files.map((f) => fs.readFileSync(path.join(archDir, f), 'utf8')).join('\n');
   check('每轮落盘: 内容确实是那句话', text.includes('这句话必须被留住'));
   check('每轮落盘: 1.5s 内不重复写', flushArchiveSoon('abcd1234') === false);
+  // trace：archive 事件真的写出来了（之前 s8 声明前使用 → TDZ 被 catch 吞掉，一条都没有）
+  const tr1 = m.traceSummary(root, 1);
+  check('trace: archive 事件已写出', (tr1.byType.archive ?? 0) >= 1, JSON.stringify(tr1.byType));
   fs.rmSync(root, { recursive: true, force: true });
 }
 
